@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#114451"/>
+      <stop offset="1" stop-color="#06141c"/>
+    </linearGradient>
+    <linearGradient id="kelp" gradientUnits="userSpaceOnUse" x1="150" y1="430" x2="400" y2="90">
+      <stop offset="0" stop-color="#0fa79c"/>
+      <stop offset="0.5" stop-color="#35dca2"/>
+      <stop offset="1" stop-color="#cdf66a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#water)"/>
+  <g fill="url(#kelp)" transform="translate(-22 0)">
+    <path d="M188 418C164 348 210 302 186 236S206 140 188 94" fill="none" stroke="url(#kelp)" stroke-width="46" stroke-linecap="round"/>
+    <path d="M226 262C238 178 316 104 416 90C410 184 334 262 226 262Z"/>
+    <path d="M226 280C322 280 398 338 412 424C322 426 244 368 226 280Z"/>
+  </g>
+</svg>

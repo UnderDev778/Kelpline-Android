@@ -1,0 +1,39 @@
+# Checks every change: the Rust part with its tests, and that the app builds.
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  # The version that Kelpline is tested with. Newer ones bring new rules.
+  RUST: 1.100.1
+jobs:
+  rust:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $env:RUST --profile minimal --component clippy,rustfmt
+      - run: rustup default $env:RUST
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --features kelp-phone/screen-check --locked -- -D warnings
+      - run: cargo test --workspace --locked
+  app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Android's tools
+        run: |
+          "platforms;android-37.2", "build-tools;37.0.0", "ndk;28.2.13676358" | Out-File packages.txt -Encoding ascii
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "--package_file=packages.txt"
+      - run: rustup toolchain install $env:RUST --profile minimal --target aarch64-linux-android
+      - run: ./rust.ps1 -Sdk $env:ANDROID_HOME
+      - run: ./gradlew.bat assembleRelease --console=plain

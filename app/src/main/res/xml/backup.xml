@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Before Android 12: only the library and the settings go into the user's backup. -->
+<full-backup-content>
+    <include domain="file" path="library.json" />
+    <include domain="sharedpref" path="kelpline.xml" />
+</full-backup-content>

@@ -1,0 +1,13 @@
+# The part of Kelpline that is written in Rust. Its crates and the files in `shared` are the
+# same as in Kelpline for Windows: https://github.com/UnderDev778/Kelpline
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

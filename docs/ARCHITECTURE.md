@@ -1,0 +1,50 @@
+# How it is built
+
+- `rust/` has everything that needs no window: the account, search, the library, suggestions,
+  lyrics with their times, and the colours of a cover. Most of it is the same as in
+  [Kelpline for Windows](https://github.com/UnderDev778/Kelpline), so a song has the same
+  colours on both.
+  - `crates/kelp-spotify` is taken over as it is.
+  - `shared/` are single files of the Windows app: `palette.rs`, `theme.rs`, `settings.rs` and
+    `songlist.rs`.
+  - `crates/kelp-phone` is the bridge. There is one way in: a question by name with JSON, and an
+    answer in JSON. The few things that the shared files take from GPUI are in `colour.rs`.
+- `app/` is the app, in Kotlin with Compose and without Material.
+
+| File | Has |
+|---|---|
+| `App.kt` | Everything that lives as long as the app: account, library, look |
+| `Core.kt`, `Safe.kt` | The way to the Rust part, and where the sign-in is kept |
+| `Player.kt` | The order of the songs, whoever makes the sound |
+| `Voice.kt` | Spotify's web player, on a page that nobody sees |
+| `MusicService.kt` | Files, and what Android shows on the lock screen |
+| `Sound.kt` | Equaliser and extra volume, through Android's own sound effects |
+| `Paint.kt`, `Parts.kt` | Colours that move from song to song, glass, buttons, rows |
+| `Tabs.kt` | The bar at the bottom with its drop of glass |
+| `Now.kt`, `Lyrics.kt`, `Pages.kt`, `Settings.kt` | The pages |
+
+Colours are only read while drawing, so a new song needs no new layout. The drop of glass is a
+small shader that sees the page and the bar behind it.
+
+## Why only Premium
+
+The Web Playback SDK plays only for Premium accounts. On Windows, Free accounts use Spotify's
+small web player. On phones that one gives only previews, also to people who are signed in, and
+Kelpline doesn't pretend to be a PC to get around that.
+
+## Checks
+
+`.\gradlew assembleSwift` makes a copy for checks beside the real app. It has no icon, plays
+without a sound, and uses made-up services if a file tells it to:
+
+```powershell
+cargo run --manifest-path rust\Cargo.toml -p kelp-spotify --example stand_in_api -- C:\some\folder
+adb reverse tcp:PORT tcp:PORT   # the port is in C:\some\folder\api.port
+# /sdcard/Android/data/io.github.underdev778.kelpline.check/files/site
+#   http://127.0.0.1:PORT
+#   account                     # or "free" for one without Premium, or "none"
+```
+
+For that, `rust.ps1` has to be run in a debug build with the feature `kelp-phone/screen-check`,
+and Gradle told where it is with `-PrustCheck=<folder>`. Every name and cover in the pictures of
+the README comes from these services.

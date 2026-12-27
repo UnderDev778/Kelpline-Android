@@ -1,0 +1,25 @@
+[package]
+name = "kelp-phone"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "What Kelpline's Android app uses of the Windows one"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# The files it shares have tests that need the whole Windows app.
+test = false
+bench = false
+doctest = false
+
+[features]
+# Lets a debug build talk to stand-ins instead of real services.
+screen-check = ["kelp-spotify/screen-check"]
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jni = "0.21"
+keyring = { version = "3", default-features = false }
+kelp-spotify = { path = "../kelp-spotify" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

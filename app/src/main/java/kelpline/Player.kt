@@ -1,0 +1,506 @@
+package kelpline
+
+import android.content.ComponentName
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.PlaybackException
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import androidx.media3.common.Player as Engine
+
+enum class Repeat { Off, All, One }
+
+/** What plays and what comes next. Kelpline keeps the order, whoever makes the sound. */
+class Player(private val context: Context, private val scope: CoroutineScope) {
+    var song by mutableStateOf<Song?>(null)
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    /** Whether it is about to play. */
+    var starting by mutableStateOf(false)
+        private set
+    var length by mutableLongStateOf(0)
+        private set
+    var shuffle by mutableStateOf(false)
+        private set
+    var repeat by mutableStateOf(Repeat.Off)
+        private set
+    /** The songs in the order they are played in, and which one is on. */
+    var queue by mutableStateOf<List<Song>>(emptyList())
+        private set
+    var at by mutableIntStateOf(0)
+        private set
+    /** The name of the list that is played. */
+    var from by mutableStateOf("")
+        private set
+    var problem by mutableStateOf<String?>(null)
+
+    /** Another device that plays instead, with its name. */
+    var away by mutableStateOf<Name?>(null)
+        private set
+    /** When the music stops by itself, in the time since the phone was started. 0 is never. */
+    var stopsAt by mutableLongStateOf(0)
+        private set
+    var stopsAfterSong by mutableStateOf(false)
+        private set
+
+    val upNext get() = queue.drop(at + 1)
+    val throughSpotify get() = song?.isFile == false
+
+    private var plain = emptyList<Song>()
+    private var added = 0
+    private var place = 0L
+    private var told = 0L
+    private var files: MediaController? = null
+    val voice = Voice(context, scope, ::hear)
+    private var begin: Job? = null
+    /** Whether Spotify's player still has an older order of the songs. */
+    private var outdated = false
+    /** The song that Spotify's player was asked for, until it plays. */
+    private var wanted: Song? = null
+
+    /** The place in the song in milliseconds. */
+    fun position(): Long {
+        val passed = if (playing) SystemClock.elapsedRealtime() - told else 0
+        return (place + passed).coerceIn(0, length.coerceAtLeast(0))
+    }
+
+    private fun mark(ms: Long) {
+        place = ms
+        told = SystemClock.elapsedRealtime()
+    }
+
+    // Other devices.
+
+    private var watching: Job? = null
+
+    /** Goes on with the music on this device, which may be this phone again. */
+    fun moveTo(id: String, name: String) = scope.launch {
+        try {
+            if (id == voice.device) {
+                away = null
+                watching?.cancel()
+                Core.call("move", "device" to id)
+            } else {
+                Core.call("move", "device" to id)
+                away = Name(name, id)
+                watch()
+            }
+        } catch (e: Core.Problem) {
+            problem = e.message
+        }
+    }
+
+    /** Spotify doesn't tell what other devices do, so it is asked now and then. */
+    private fun watch() {
+        watching?.cancel()
+        watching = scope.launch {
+            delay(700)
+            while (away != null) {
+                val told = runCatching { Core.call("elsewhere") as? JSONObject }.getOrNull()
+                if (told != null && told.getJSONObject("device").word("id") != voice.device) {
+                    val state = told.getJSONObject("state")
+                    val now = songOf(state.getJSONObject("song"))
+                    away = Name(told.getJSONObject("device").optString("name"), told.getJSONObject("device").word("id"))
+                    queue.indexOfFirst { same(it, now) }.takeIf { it >= 0 }?.let { at = it }
+                    song = queue.getOrNull(at)?.takeIf { same(it, now) } ?: now
+                    length = now.ms
+                    playing = state.getBoolean("playing")
+                    mark(state.getLong("position"))
+                }
+                delay(if (playing) 4000 else 9000)
+            }
+        }
+    }
+
+    /** Presses a button of the other device. True if there is one. */
+    private fun steer(command: String, ms: Long = 0): Boolean {
+        val device = away?.uri ?: return false
+        scope.launch {
+            runCatching { Core.call("steer", "device" to device, "command" to command, "ms" to ms) }.onFailure { problem = it.message }
+            watch()
+        }
+        return true
+    }
+
+    // Stopping later.
+
+    private var timer: Job? = null
+
+    /** Stops after so many minutes, after this song with -1, and never with 0. */
+    fun stopLater(minutes: Int) {
+        timer?.cancel()
+        stopsAfterSong = minutes < 0
+        stopsAt = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0
+        if (minutes > 0) timer = scope.launch {
+            delay(minutes * 60_000L)
+            stopsAt = 0
+            if (playing) toggle()
+        }
+    }
+
+    // What the user does.
+
+    fun play(list: List<Song>, index: Int, name: String) {
+        val chosen = list.getOrNull(index)?.takeIf(::canPlay)
+        val songs = list.filter { canPlay(it) && (it === chosen || App.it.wanted(it)) }
+        val first = chosen ?: songs.firstOrNull() ?: return
+        plain = songs
+        from = name
+        added = 0
+        queue = if (shuffle) listOf(first) + (songs - first).shuffled() else songs
+        at = queue.indexOf(first)
+        start()
+    }
+
+    fun toggle() {
+        val now = song ?: return
+        if (steer(if (playing) "pause" else "play")) {
+            mark(position())
+            playing = !playing
+            return
+        }
+        when {
+            now.isFile -> files?.run { if (isPlaying) pause() else { if (playbackState == Engine.STATE_IDLE) prepare(); play() } } ?: start()
+            playing -> voice.pause()
+            voice.device != null && wanted == null -> voice.resume()
+            else -> start(position())
+        }
+    }
+
+    fun next() {
+        if (steer("next")) return
+        when {
+            at + 1 < queue.size -> go(at + 1)
+            repeat == Repeat.All && queue.isNotEmpty() -> go(0)
+        }
+    }
+
+    fun previous() {
+        if (steer("previous")) return
+        if (position() > 4000 || at == 0) seek(0) else go(at - 1)
+    }
+
+    fun seek(ms: Long) {
+        mark(ms)
+        if (steer("seek", ms)) return
+        if (song?.isFile == true) files?.seekTo(ms) else voice.seek(ms)
+        MusicService.news()
+    }
+
+    /** Plays a song that comes later in the queue. */
+    fun go(index: Int) {
+        if (index !in queue.indices) return
+        at = index
+        added = 0
+        start()
+    }
+
+    fun playNext(song: Song) = insert(song, at + 1)
+
+    fun enqueue(song: Song) = insert(song, at + 1 + added)
+
+    private fun insert(song: Song, index: Int) {
+        if (queue.isEmpty()) return play(listOf(song), 0, "")
+        queue = queue.toMutableList().apply { add(index.coerceAtMost(size), song) }
+        added++
+        passOnRest()
+    }
+
+    fun takeOut(index: Int) {
+        if (index <= at || index !in queue.indices) return
+        queue = queue.toMutableList().apply { removeAt(index) }
+        if (index <= at + added) added--
+        passOnRest()
+    }
+
+    /** Takes out what isn't wanted any more, and goes on if it is playing. */
+    fun passOver() {
+        val now = queue.getOrNull(at) ?: return
+        plain = plain.filter { it === now || App.it.wanted(it) }
+        queue = queue.take(at + 1) + queue.drop(at + 1).filter(App.it::wanted)
+        added = 0
+        passOnRest()
+        if (!App.it.wanted(now)) next()
+    }
+
+    fun changeShuffle() {
+        shuffle = !shuffle
+        val now = queue.getOrNull(at) ?: return
+        val rest = if (shuffle) queue.drop(at + 1).shuffled() else plain.drop(plain.indexOf(now) + 1)
+        queue = queue.take(at + 1) + rest
+        added = 0
+        passOnRest()
+    }
+
+    fun changeRepeat() {
+        repeat = Repeat.entries[(repeat.ordinal + 1) % 3]
+        passOnRepeat()
+        outdated = outdated || repeat == Repeat.One
+    }
+
+    /** Stops for good, as after leaving the account. */
+    fun leave() {
+        voice.end()
+        if (throughSpotify) {
+            queue = emptyList()
+            song = null
+            playing = false
+        }
+    }
+
+    // Songs without an address on Spotify, such as from the open catalogue.
+
+    /** What was looked up already. Nothing means that Spotify doesn't have it. */
+    private val found = HashMap<String, Song?>()
+
+    private fun isKnown(song: Song) = song.isFile || song.playable && song.uri.startsWith("spotify:track:")
+
+    /** With an account, a song that isn't known yet can be looked up. */
+    fun canPlay(song: Song) = isKnown(song) || App.it.account != null && (song.uri !in found || found[song.uri] != null)
+
+    /** The song as Spotify has it, or nothing if it doesn't. */
+    suspend fun lookUp(song: Song): Song? {
+        if (isKnown(song)) return song
+        if (App.it.account == null) return null
+        if (song.uri in found) return found[song.uri]
+        val answer = Core.thing("choose", "artist" to song.by, "title" to song.name)
+        if (answer.has("wait")) throw Core.Problem("That was a lot at once for Spotify. Try again in ${answer.getLong("wait")} seconds.")
+        val there = answer.optJSONObject("song")?.let(::songOf)
+        val names = song.artists.map { it.name.lowercase() }
+        val right = there?.takeIf { answer.optBoolean("sure") || it.artists.any { artist -> names.any { name -> artist.name.lowercase() in name } } }
+        // The cover that the user knows it by stays.
+        return right?.copy(image = song.image ?: right.image, small = song.small ?: right.small).also { found[song.uri] = it }
+    }
+
+    private fun put(old: Song, new: Song) {
+        queue = queue.map { if (it === old) new else it }
+        plain = plain.map { if (it === old) new else it }
+    }
+
+    /** Looks up what comes next, so that it is ready in time. */
+    private suspend fun prepare() {
+        for (song in queue.drop(at + 1).take(AHEAD).filterNot(::isKnown)) {
+            val there = runCatching { lookUp(song) }.getOrElse { return }
+            if (there != null) put(song, there) else queue = queue.filterNot { it === song }
+        }
+    }
+
+    // Making it play.
+
+    private fun start(ms: Long = 0) {
+        var now = queue.getOrNull(at) ?: return
+        song = now
+        length = now.ms
+        mark(ms)
+        // Choosing a song here brings the music back to this phone.
+        away = null
+        watching?.cancel()
+        begin?.cancel()
+        begin = scope.launch {
+            starting = true
+            try {
+                val there = lookUp(now)
+                if (there == null) {
+                    val missing = now
+                    problem = if (App.it.account == null) CONNECT else "Spotify doesn't have “${missing.name}”."
+                    if (App.it.account != null && at + 1 < queue.size) {
+                        queue = queue.filterNot { it === missing }
+                        scope.launch { start() }
+                    }
+                    return@launch
+                }
+                if (there !== now) {
+                    put(now, there)
+                    now = there
+                    song = there
+                    length = there.ms
+                }
+                val engine = files ?: connect()
+                MusicService.show(web = !now.isFile)
+                if (now.isFile) {
+                    wanted = null
+                    voice.pause()
+                    engine?.playFiles()
+                } else {
+                    engine?.pause()
+                    playing = false
+                    if (App.it.account == null) throw Core.Problem(CONNECT)
+                    if (App.it.freeAccount) throw Core.Problem(PREMIUM)
+                    wanted = now
+                    val ready = queue.drop(at).takeWhile { !it.isFile && isKnown(it) }.take(MOST)
+                    // What isn't ready is given to Spotify once it is its turn.
+                    outdated = ready.size < queue.size - at && ready.size < MOST
+                    voice.play(ready, ms)
+                    prepare()
+                }
+            } catch (e: Core.Problem) {
+                wanted = null
+                problem = e.message
+            } finally {
+                starting = false
+            }
+        }
+    }
+
+    /** The files that follow each other from here, so that there is no gap between them. */
+    private fun run() = queue.drop(at).takeWhile { it.isFile }
+
+    private fun MediaController.playFiles() {
+        setMediaItems(run().map(::itemOf), 0, 0)
+        passOnRepeat()
+        prepare()
+        play()
+    }
+
+    private fun passOnRest() {
+        outdated = true
+        MusicService.news()
+        val engine = files?.takeIf { song?.isFile == true } ?: return
+        val here = engine.currentMediaItemIndex
+        engine.removeMediaItems(here + 1, engine.mediaItemCount)
+        engine.addMediaItems(run().drop(1).map(::itemOf))
+    }
+
+    private fun passOnRepeat() {
+        files?.takeIf { song?.isFile == true }?.repeatMode = if (repeat == Repeat.One) Engine.REPEAT_MODE_ONE else Engine.REPEAT_MODE_OFF
+    }
+
+    private suspend fun connect(): MediaController? = try {
+        val token = SessionToken(context, ComponentName(context, MusicService::class.java))
+        MediaController.Builder(context, token).buildAsync().await().also { engine ->
+            engine.addListener(object : Engine.Listener {
+                override fun onEvents(player: Engine, events: Engine.Events) = hearFiles(player, events)
+                override fun onPlayerError(error: PlaybackException) {
+                    problem = "This file can't be played."
+                    if (at + 1 < queue.size) next()
+                }
+            })
+            files = engine
+        }
+    } catch (_: Exception) {
+        problem = "Android's media service doesn't answer."
+        null
+    }
+
+    // What the players say.
+
+    private fun hearFiles(engine: Engine, events: Engine.Events) {
+        if (song?.isFile != true) return
+        val id = engine.currentMediaItem?.mediaId
+        if (events.contains(Engine.EVENT_MEDIA_ITEM_TRANSITION) && id != null && id != song?.uri) {
+            if (stopsAfterSong) after()
+            // The phone's own buttons go through the songs as well.
+            val step = listOf(at + 1, at - 1).firstOrNull { queue.getOrNull(it)?.uri == id } ?: queue.indexOfFirst { it.uri == id }
+            if (step >= 0) goTo(step)
+        }
+        playing = engine.isPlaying
+        if (engine.duration > 0) length = engine.duration
+        mark(engine.currentPosition)
+        if (engine.playbackState == Engine.STATE_ENDED) after()
+    }
+
+    /** The player went on by itself. */
+    private fun goTo(step: Int) {
+        at = step
+        if (added > 0) added--
+        song = queue[step]
+        length = queue[step].ms
+    }
+
+    /** A song has come to its end. */
+    private fun after() {
+        if (stopsAfterSong) {
+            stopsAfterSong = false
+            playing = false
+            if (throughSpotify) voice.pause() else files?.pause()
+            return
+        }
+        when {
+            repeat == Repeat.One -> start()
+            at + 1 < queue.size -> go(at + 1)
+            repeat == Repeat.All && queue.isNotEmpty() -> go(0)
+            else -> playing = false
+        }
+    }
+
+    private fun hear(said: Voice.Said) {
+        when (said) {
+            is Voice.Said.Problem -> { problem = said.why; starting = false }
+            Voice.Said.Free -> { App.it.freeAccount = true; problem = PREMIUM; starting = false }
+            Voice.Said.Away -> if (throughSpotify && away == null) playing = false
+            is Voice.Said.State -> hear(said)
+        }
+        MusicService.news()
+    }
+
+    private fun hear(state: Voice.Said.State) {
+        val asked = wanted
+        if (asked != null && !same(asked, state.song)) return
+        wanted = null
+        if (state.over) return if (playing) after() else Unit
+        // It is quiet here while another device plays.
+        if (away != null && !state.playing) return
+        away = null
+        val now = song
+        if (now?.isFile == true) return if (state.playing) voice.pause() else Unit
+        if (now == null || !same(now, state.song)) {
+            // It went on to another song, which is right unless the order was changed since.
+            val follows = queue.getOrNull(at + 1)
+            when {
+                stopsAfterSong || repeat == Repeat.One || outdated && queue.isNotEmpty() -> return after()
+                follows != null && same(follows, state.song) -> goTo(at + 1)
+                else -> {
+                    // Another device chose this song.
+                    queue = listOf(state.song)
+                    plain = queue
+                    at = 0
+                    from = ""
+                    song = state.song
+                }
+            }
+        }
+        length = state.length
+        playing = state.playing
+        mark(state.ms)
+    }
+
+    private fun same(a: Song, b: Song): Boolean {
+        fun plain(name: String) = name.lowercase().substringBefore(" (").substringBefore(" - ").filter { it.isLetterOrDigit() }
+        return a.uri == b.uri || plain(a.name) == plain(b.name) && plain(a.name).isNotEmpty()
+    }
+
+    /** Notes songs that were really listened to, for the suggestions. */
+    suspend fun noteHeard(song: Song) {
+        delay(20_000)
+        runCatching { Core.call("heard", "song" to song.json()) }
+    }
+
+    private companion object {
+        /** How many songs are looked up ahead of their turn. */
+        const val AHEAD = 4
+        /** How many songs Spotify takes at once. */
+        const val MOST = 100
+    }
+}
+
+const val CONNECT = "Connect a Spotify account with Premium to play this song."
+const val PREMIUM = "On phones, Spotify only lets Premium accounts play in other apps."
+
+private suspend fun <T> ListenableFuture<T>.await(): T = suspendCoroutine { go ->
+    addListener({ runCatching { get() }.fold(go::resume, go::resumeWithException) }, Runnable::run)
+}
