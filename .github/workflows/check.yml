@@ -36,4 +36,4 @@ jobs:
           & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "--package_file=packages.txt"
       - run: rustup toolchain install $env:RUST --profile minimal --target aarch64-linux-android
       - run: ./rust.ps1 -Sdk $env:ANDROID_HOME
-      - run: ./gradlew.bat assembleRelease --console=plain
+      - run: ./gradlew.bat lintRelease assembleRelease --console=plain

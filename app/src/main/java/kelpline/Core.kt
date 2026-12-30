@@ -1,6 +1,8 @@
 package kelpline
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,8 +31,13 @@ object Core {
         return reply.opt("ok").takeIf { it != JSONObject.NULL }
     }
 
-    suspend fun call(what: String, vararg with: Pair<String, Any?>): Any? =
+    suspend fun call(what: String, vararg with: Pair<String, Any?>): Any? = try {
         withContext(Dispatchers.IO) { now(what, *with) }
+    } catch (problem: Problem) {
+        // Whoever was called off meanwhile isn't told what went wrong, as something newer goes on.
+        currentCoroutineContext().ensureActive()
+        throw problem
+    }
 
     suspend fun thing(what: String, vararg with: Pair<String, Any?>) = call(what, *with) as JSONObject
 }
@@ -55,7 +62,9 @@ data class Song(
     val playable: Boolean = true,
 ) {
     val by get() = artists.joinToString(", ") { it.name }
-    val isFile get() = uri.startsWith("content:")
+    /** Whether Kelpline plays it itself: what is on this phone, and free music from the archive. */
+    val isFile get() = isKept || uri.startsWith("https://archive.org/download/")
+    val isKept get() = uri.startsWith("content:")
 
     fun json(): JSONObject = JSONObject()
         .put("uri", uri).put("name", name)
@@ -98,7 +107,8 @@ data class Tile(
 }
 
 fun tileOf(o: JSONObject) =
-    Tile(o.optString("uri"), o.optString("name"), o.optString("detail"), o.optString("year"), o.word("image"))
+    // The library is the same as in the Windows app, down to this word.
+    Tile(o.optString("uri"), o.optString("name"), o.optString("detail").replace("On this PC", "On this phone"), o.optString("year"), o.word("image"))
 
 fun JSONObject.tiles(name: String) = optJSONArray(name).things().map(::tileOf)
 

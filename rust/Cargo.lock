@@ -599,12 +599,15 @@ dependencies = [
 name = "kelp-phone"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "image",
  "jni",
  "kelp-spotify",
  "keyring",
  "serde",
  "serde_json",
+ "ureq",
+ "url",
 ]
 
 [[package]]

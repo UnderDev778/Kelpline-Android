@@ -119,7 +119,7 @@ half4 main(float2 at) {
  * finger and goes to the page it is let go on.
  */
 @Composable
-fun Tabs(behind: GraphicsLayer, modifier: Modifier = Modifier) {
+fun Tabs(behind: GraphicsLayer, modifier: Modifier = Modifier, attached: Boolean = false) {
     val app = App.it
     val paint = LocalPaint.current
     val haptic = LocalHapticFeedback.current
@@ -148,10 +148,11 @@ fun Tabs(behind: GraphicsLayer, modifier: Modifier = Modifier) {
             val up = 1f + 0.025f * lift.value
             scaleX = up
             scaleY = up
-        }.frosted(behind, paint, 32.dp, 12.dp).onGloballyPositioned { corner = it.positionInRoot() }.pointerInput(Unit) {
-            val wide = size.width / TABS.size.toFloat()
-            fun tabAt(x: Float) = (x / wide).toInt().coerceIn(TABS.indices)
-            fun placeOf(x: Float) = (x / wide - 0.5f).coerceIn(-0.06f, TABS.size - 0.94f)
+        }.then(if (attached) Modifier else Modifier.frosted(behind, paint, 32.dp)).onGloballyPositioned { corner = it.positionInRoot() }.pointerInput(Unit) {
+            // The bar gets narrower when the song is beside it.
+            fun wide() = size.width / TABS.size.toFloat()
+            fun tabAt(x: Float) = (x / wide()).toInt().coerceIn(TABS.indices)
+            fun placeOf(x: Float) = (x / wide() - 0.5f).coerceIn(-0.06f, TABS.size - 0.94f)
             awaitEachGesture {
                 val first = awaitFirstDown()
                 first.consume()
@@ -224,7 +225,7 @@ fun Tabs(behind: GraphicsLayer, modifier: Modifier = Modifier) {
             // In the glass everything has the colour of the song.
             lit.colorFilter = ColorFilter.tint(paint.accent)
             lit.record { drawLayer(bar) }
-            if (up < 0.01f || glass == null) {
+            if (up < 0.01f || glass == null || Build.VERSION.SDK_INT < 33) {
                 clipPath(Path().apply { addRoundRect(RoundRect(Rect(from, Size(w, h)), round)) }) {
                     if (glass == null) drawRect(paint.wash(0.18f * up))
                     drawLayer(lit)

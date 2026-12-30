@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -98,16 +99,22 @@ private fun Root() {
         }
     }
     LaunchedEffect(app.colours) { app.colours?.let { if (it != paint.to) paint.go(it) } }
-    // The light drifts while music plays. It is slow, so few pictures a second are enough.
+    // The light drifts while music plays. It is slow, so few pictures a second are enough, and
+    // more are only drawn for what can be seen turning or coming closer.
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(app.player.playing) {
-        if (app.player.playing) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    val playing = app.player.playing
+    val lively = paint.moves && (playing || paint.alwaysMoves)
+    val every = if (paint.backdrop != "light" || paint.stand == "record" || paint.stand == "tape") 33L else 66L
+    LaunchedEffect(lively, playing, every) {
+        if (lively) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                delay(66)
-                paint.drift = (paint.drift + 66f / 48_000f) % 1f
+                delay(every)
+                paint.time = (paint.time + every / 1000f) % 48_000f
+                if (playing) paint.turned = (paint.turned + every / 1000f) % 48_000f
             }
         }
     }
+    FollowTilt(paint)
     Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
         if (!app.welcomed) {
             Welcome()
@@ -116,17 +123,30 @@ private fun Root() {
             val covered by remember { derivedStateOf { curtain.part.value >= 1f && app.player.song != null } }
             Box(Modifier.fillMaxSize().drawWithContent { if (!covered) drawContent() }.seenThrough(behind).lights(paint)) { Pages() }
             var tall by remember { mutableStateOf(1f) }
+            val open: () -> Unit = { scope.launch { curtain.open() } }
+            val here = if (app.player.song != null) paint.player else ""
+            // Glass floats over the pages. What isn't glass lies at the edge of the screen.
+            val floats = paint.surface == "glass"
+            if (here == "top") Box(
+                Modifier.align(Alignment.TopCenter).drawWithContent { if (!covered) drawContent() }
+                    .then(if (floats) Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp).frosted(behind, paint, 28.dp) else Modifier.ledge(paint, top = true).statusBarsPadding()),
+            ) { Mini(open = open) }
             Column(
-                Modifier.align(Alignment.BottomCenter).drawWithContent { if (!covered) drawContent() }.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
-                Arrangement.spacedBy(8.dp),
+                Modifier.align(Alignment.BottomCenter).drawWithContent { if (!covered) drawContent() }
+                    .then(if (floats) Modifier.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp) else Modifier.ledge(paint, top = false).navigationBarsPadding()),
+                Arrangement.spacedBy(if (floats) 8.dp else 0.dp),
             ) {
-                if (app.player.song != null) Mini(Modifier.frosted(behind, paint, 28.dp).pulls(curtain, tall)) { scope.launch { curtain.open() } }
-                Tabs(behind, Modifier.padding(horizontal = 10.dp))
+                if (here == "docked") Mini((if (floats) Modifier.frosted(behind, paint, 28.dp) else Modifier).pulls(curtain, tall), open)
+                Row(Modifier.padding(horizontal = if (floats) 4.dp else 0.dp), Arrangement.spacedBy(8.dp)) {
+                    Tabs(behind, Modifier.weight(1f), attached = !floats)
+                    if (here == "floating") Bubble((if (floats) Modifier.frosted(behind, paint, 32.dp) else Modifier).pulls(curtain, tall), open)
+                }
             }
             Box(Modifier.fillMaxSize().onSizeChanged { tall = it.height.toFloat() }) { NowPage(curtain) }
         }
         app.player.problem?.let { app.said = it; app.player.problem = null }
         Menu(curtain)
+        app.visit?.let { VisitPage(it) }
         Said()
     }
 }
@@ -137,9 +157,9 @@ private fun Pages() {
     val states = rememberSaveableStateHolder()
     BackHandler(app.places.size > 1) { app.back() }
     AnimatedContent(
-        app.places.last(), Modifier.fillMaxSize(), label = "page",
+        app.places.last(), Modifier.fillMaxSize().imePadding(), label = "page",
         transitionSpec = { (fadeIn(tween(220, 60)) + scaleIn(tween(260, 40), 0.985f)) togetherWith fadeOut(tween(110)) },
-    ) { place -> states.SaveableStateProvider(place.toString()) { Page(place) } }
+    ) { place -> states.SaveableStateProvider(place.toString()) { CompositionLocalProvider(LocalMemory provides remember { app.memory(place) }) { Page(place) } } }
 }
 
 /** What can be done with a song. It comes up from the bottom. */
@@ -163,7 +183,7 @@ private fun Menu(curtain: Curtain) {
             val (song, list) = last ?: return@AnimatedVisibility
             Column(
                 Modifier.padding(horizontal = 10.dp).navigationBarsPadding().padding(bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp * paint.corners))
-                    .drawBehind { drawRect(paint.sheet) }.pointerInput(Unit) { detectTapGestures { } }.heightIn(max = 560.dp)
+                    .drawBehind { drawRect(paint.sheet); edge(paint, CornerRadius(26.dp.toPx() * paint.corners)) }.pointerInput(Unit) { detectTapGestures { } }.heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()).padding(vertical = 12.dp).testTag("menu"),
             ) {
                 Row(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -182,21 +202,23 @@ private fun Menu(curtain: Curtain) {
                         }
                     }
                 } else if (choosing) {
-                    val own = app.playlists.filter { it.uri.startsWith("open:") || it.uri.contains(":playlist:") }
+                    // Only playlists on this phone take its files.
+                    val here = !app.canLike(song)
+                    val own = app.playlists.filter { it.uri.startsWith("open:playlist:") || !here && it.uri.startsWith("spotify:playlist:") }
                     own.forEach { tile ->
                         Choice(Icons.queue, tile.name) { app.change("Added to ${tile.name}") { Core.call("add", "uri" to tile.uri, "song" to (if (tile.uri.startsWith("open:")) song else app.onSpotify(song)).json()) }; close() }
                     }
                     NameField("New playlist", "Create") { name ->
                         app.change("Added to $name") {
-                            val new = tileOf(Core.thing("create", "name" to name))
-                            Core.call("add", "uri" to new.uri, "song" to app.onSpotify(song).json())
+                            val new = tileOf(Core.thing("create", "name" to name, "song" to song.json()))
+                            Core.call("add", "uri" to new.uri, "song" to (if (here) song else app.onSpotify(song)).json())
                         }
                         close()
                     }
                 } else {
                     Choice(Icons.next, "Play next") { app.player.playNext(song); app.said = "Plays next"; close() }
                     Choice(Icons.enqueue, "Add to the queue") { app.player.enqueue(song); app.said = "Added to the queue"; close() }
-                    Choice(Icons.heart, "Add to Liked songs") { app.like(song, true); close() }
+                    if (app.canLike(song)) Choice(Icons.heart, "Add to Liked songs") { app.like(song, true); close() }
                     Choice(Icons.add, "Add to a playlist") { choosing = true }
                     if (song == app.player.song) Choice(Icons.pause, "Stop the music later") { timing = true }
                     Choice(Icons.block, "Never play this song") { app.neverPlay(song.uri, song.name); app.said = "Never again. You can change it in the settings."; close() }

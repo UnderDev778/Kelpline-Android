@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player as Engine
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -17,10 +18,10 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import androidx.media3.common.Player as Engine
 
 enum class Repeat { Off, All, One }
 
@@ -67,6 +68,12 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     private var told = 0L
     private var files: MediaController? = null
     val voice = Voice(context, scope, ::hear)
+    /** Each player has a volume of its own. */
+    private val webFade = Fade(scope, voice::volume)
+    private val fileFade = Fade(scope, MusicService::volume)
+    /** Whether the sound comes from Spotify's player. The song that is shown can be ahead of it. */
+    private var web = false
+    private val fade get() = if (web) webFade else fileFade
     private var begin: Job? = null
     /** Whether Spotify's player still has an older order of the songs. */
     private var outdated = false
@@ -79,9 +86,14 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         return (place + passed).coerceIn(0, length.coerceAtLeast(0))
     }
 
+    /** Goes up whenever the place in the song is set, for those that show it. */
+    var marks by mutableIntStateOf(0)
+        private set
+
     private fun mark(ms: Long) {
         place = ms
         told = SystemClock.elapsedRealtime()
+        marks++
     }
 
     // Other devices.
@@ -98,6 +110,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             } else {
                 Core.call("move", "device" to id)
                 away = Name(name, id)
+                files?.pause()
                 watch()
             }
         } catch (e: Core.Problem) {
@@ -141,10 +154,16 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
 
     private var timer: Job? = null
 
+    /** What was chosen for that: minutes, -1 for after this song, and 0 for never. */
+    val stopping get() = if (stopsAfterSong) -1 else if (stopsAt > 0) minutes else 0
+    private var minutes by mutableIntStateOf(0)
+
     /** Stops after so many minutes, after this song with -1, and never with 0. */
     fun stopLater(minutes: Int) {
         timer?.cancel()
+        this.minutes = minutes
         stopsAfterSong = minutes < 0
+        passOnRepeat()
         stopsAt = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0
         if (minutes > 0) timer = scope.launch {
             delay(minutes * 60_000L)
@@ -175,7 +194,12 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             return
         }
         when {
-            now.isFile -> files?.run { if (isPlaying) pause() else { if (playbackState == Engine.STATE_IDLE) prepare(); play() } } ?: start()
+            now.isFile -> files?.run { if (isPlaying) pause() else {
+                if (playbackState == Engine.STATE_IDLE) prepare()
+                // After the last song it begins again.
+                if (playbackState == Engine.STATE_ENDED) seekTo(0)
+                play()
+            } } ?: start()
             playing -> voice.pause()
             voice.device != null && wanted == null -> voice.resume()
             else -> start(position())
@@ -198,8 +222,28 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     fun seek(ms: Long) {
         mark(ms)
         if (steer("seek", ms)) return
-        if (song?.isFile == true) files?.seekTo(ms) else voice.seek(ms)
-        MusicService.news()
+        val file = song?.isFile == true
+        seeking?.cancel()
+        seeking = scope.launch {
+            softly { if (file) files?.seekTo(ms) else voice.seek(ms) }
+            MusicService.news()
+        }
+    }
+
+    private var seeking: Job? = null
+
+    /** Does what cuts the sound that plays while it is silent. */
+    suspend fun softly(cut: suspend () -> Unit) {
+        val now = fade
+        if (!playing || away != null) return cut()
+        now.out()
+        try {
+            cut()
+            // Spotify's player takes a moment until it does what it is told.
+            delay(if (web) 120 else 30)
+        } finally {
+            now.back()
+        }
     }
 
     /** Plays a song that comes later in the queue. */
@@ -235,7 +279,8 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         queue = queue.take(at + 1) + queue.drop(at + 1).filter(App.it::wanted)
         added = 0
         passOnRest()
-        if (!App.it.wanted(now)) next()
+        if (App.it.wanted(now)) return
+        if (at + 1 < queue.size || repeat == Repeat.All && queue.size > 1) next() else if (playing) toggle()
     }
 
     fun changeShuffle() {
@@ -253,9 +298,23 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         outdated = outdated || repeat == Repeat.One
     }
 
+    /**
+     * Headphones were pulled out, so nothing should come out of the phone's own speaker. For
+     * files Android's player does the same.
+     */
+    fun unplugged() {
+        if (!throughSpotify || away != null) return
+        hushed = starting || wanted != null
+        voice.pause()
+    }
+
+    /** Whether the song that is about to begin shouldn't be heard after all. */
+    private var hushed = false
+
     /** Stops for good, as after leaving the account. */
     fun leave() {
         voice.end()
+        webFade.reset()
         if (throughSpotify) {
             queue = emptyList()
             song = null
@@ -304,6 +363,9 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
 
     private fun start(ms: Long = 0) {
         var now = queue.getOrNull(at) ?: return
+        // What plays until now goes silent while the next one is got ready.
+        seeking?.cancel()
+        val quiet = fade.takeIf { playing && away == null }?.let { old -> scope.launch { old.out() } }
         song = now
         length = now.ms
         mark(ms)
@@ -311,11 +373,19 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         away = null
         watching?.cancel()
         begin?.cancel()
+        // What the players still say about the song before is of no use any more.
+        starting = true
+        hushed = false
+        wanted = now.takeIf { !it.isFile }
         begin = scope.launch {
             starting = true
             try {
                 val there = lookUp(now)
+                quiet?.join()
                 if (there == null) {
+                    wanted = null
+                    files?.pause()
+                    fade.back()
                     val missing = now
                     problem = if (App.it.account == null) CONNECT else "Spotify doesn't have “${missing.name}”."
                     if (App.it.account != null && at + 1 < queue.size) {
@@ -332,10 +402,15 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
                 }
                 val engine = files ?: connect()
                 MusicService.show(web = !now.isFile)
+                // The equaliser goes to the player that is next, and is there before its sound.
+                App.it.sound.use(if (now.isFile) MusicService.filesSound ?: Sound.PHONE else Sound.PHONE)
+                web = !now.isFile
                 if (now.isFile) {
                     wanted = null
                     voice.pause()
                     engine?.playFiles()
+                    delay(60)
+                    fileFade.back()
                 } else {
                     engine?.pause()
                     playing = false
@@ -351,8 +426,13 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             } catch (e: Core.Problem) {
                 wanted = null
                 problem = e.message
+                // What played until now isn't the song that is shown any more.
+                if (!now.isFile) files?.pause()
+                webFade.reset()
+                fileFade.reset()
             } finally {
-                starting = false
+                // A newer one is starting by itself.
+                if (begin === currentCoroutineContext()[Job]) starting = false
             }
         }
     }
@@ -377,7 +457,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     }
 
     private fun passOnRepeat() {
-        files?.takeIf { song?.isFile == true }?.repeatMode = if (repeat == Repeat.One) Engine.REPEAT_MODE_ONE else Engine.REPEAT_MODE_OFF
+        files?.takeIf { song?.isFile == true }?.repeatMode = if (repeat == Repeat.One && !stopsAfterSong) Engine.REPEAT_MODE_ONE else Engine.REPEAT_MODE_OFF
     }
 
     private suspend fun connect(): MediaController? = try {
@@ -409,6 +489,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             if (step >= 0) goTo(step)
         }
         playing = engine.isPlaying
+        if (playing && events.contains(Engine.EVENT_IS_PLAYING_CHANGED) && seeking?.isActive != true) fileFade.back()
         if (engine.duration > 0) length = engine.duration
         mark(engine.currentPosition)
         if (engine.playbackState == Engine.STATE_ENDED) after()
@@ -426,6 +507,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     private fun after() {
         if (stopsAfterSong) {
             stopsAfterSong = false
+            passOnRepeat()
             playing = false
             if (throughSpotify) voice.pause() else files?.pause()
             return
@@ -440,7 +522,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
 
     private fun hear(said: Voice.Said) {
         when (said) {
-            is Voice.Said.Problem -> { problem = said.why; starting = false }
+            is Voice.Said.Problem -> { problem = said.why; starting = false; webFade.reset() }
             Voice.Said.Free -> { App.it.freeAccount = true; problem = PREMIUM; starting = false }
             Voice.Said.Away -> if (throughSpotify && away == null) playing = false
             is Voice.Said.State -> hear(said)
@@ -452,12 +534,14 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         val asked = wanted
         if (asked != null && !same(asked, state.song)) return
         wanted = null
+        if (hushed && state.playing) voice.pause()
+        hushed = false
         if (state.over) return if (playing) after() else Unit
         // It is quiet here while another device plays.
         if (away != null && !state.playing) return
         away = null
         val now = song
-        if (now?.isFile == true) return if (state.playing) voice.pause() else Unit
+        if (now?.isFile == true) return if (state.playing && !starting) voice.pause() else Unit
         if (now == null || !same(now, state.song)) {
             // It went on to another song, which is right unless the order was changed since.
             val follows = queue.getOrNull(at + 1)
@@ -476,6 +560,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         }
         length = state.length
         playing = state.playing
+        if (playing && seeking?.isActive != true) webFade.back()
         mark(state.ms)
     }
 

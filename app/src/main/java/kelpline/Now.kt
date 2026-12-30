@@ -19,18 +19,25 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -48,13 +55,19 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -84,7 +97,7 @@ fun Modifier.pulls(curtain: Curtain, tall: Float): Modifier {
 }
 
 @Composable
-private fun rememberPlace(player: Player, every: Long = 250) = produceState(player.position(), player.song, player.playing, player.length) {
+private fun rememberPlace(player: Player, every: Long = 250) = produceState(player.position(), player.song, player.playing, player.length, player.marks) {
     while (true) {
         value = player.position()
         if (!player.playing) break
@@ -102,7 +115,23 @@ fun DrawScope.line(paint: Paint, part: Float, thick: Float, knob: Float) {
     if (knob > 0f) drawCircle(paint.accent, knob, Offset(far.coerceIn(knob, size.width - knob), y))
 }
 
-/** The song at the bottom of every page. */
+/** The song beside the tabs, for looks that leave more room for the pages. */
+@Composable
+fun Bubble(modifier: Modifier = Modifier, open: () -> Unit) {
+    val player = App.it.player
+    val paint = LocalPaint.current
+    val song = player.song ?: return
+    val place = rememberPlace(player, 500)
+    Row(modifier.height(64.dp).press(paint.round(28), "Open the song", pressed = open).padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Cover(song.small, paint.round(8), Modifier.size(42.dp), Covers.SMALL)
+            Box(Modifier.size(42.dp, 3.dp).drawBehind { line(paint, if (player.length > 0) place.value / player.length.toFloat() else 0f, 2.5.dp.toPx(), 0f) })
+        }
+        IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play") { player.toggle() }
+    }
+}
+
+/** The song at the bottom of every page, or on top of it. */
 @Composable
 fun Mini(modifier: Modifier = Modifier, open: () -> Unit) {
     val app = App.it
@@ -120,7 +149,7 @@ fun Mini(modifier: Modifier = Modifier, open: () -> Unit) {
                 Words(song.name, size = 16, weight = 700)
                 Words(song.by, size = 14, color = { paint.muted })
             }
-            IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
+            if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
             IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play") { player.toggle() }
         }
     }
@@ -140,32 +169,53 @@ fun NowPage(curtain: Curtain) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val song = player.song
     val shown by remember { derivedStateOf { curtain.part.value > 0.001f } }
     if (song == null || !shown) return@BoxWithConstraints
-    BackHandler { if (side != Side.Cover) side = Side.Cover else scope.launch { curtain.close() } }
+    BackHandler(app.menu == null && app.visit == null) { if (side != Side.Cover) side = Side.Cover else scope.launch { curtain.close() } }
     Column(
         Modifier.fillMaxSize().graphicsLayer {
             translationY = tall * (1f - curtain.part.value)
             alpha = (curtain.part.value * 4f).coerceAtMost(1f)
         }.lights(paint).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-            .pulls(curtain, tall).statusBarsPadding().navigationBarsPadding().testTag("now"),
+            .pulls(curtain, tall).windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)).statusBarsPadding().navigationBarsPadding().testTag("now"),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(Icons.down, "Close the song") { scope.launch { curtain.close() } }
             Words(player.away?.let { "Playing on ${it.name}" } ?: player.from.ifEmpty { "Now playing" }, Modifier.weight(1f), 15, 600, align = TextAlign.Center, color = { paint.muted })
             IconButton(Icons.dots, "More about this song") { app.menu = song to null }
         }
-        Crossfade(side, Modifier.weight(1f).fillMaxWidth(), tween(280), label = "side") { now ->
-            when (now) {
-                Side.Cover -> Big(song, player)
-                Side.Words -> LyricsPage(song, player)
-                Side.Next -> UpNext(player)
+        val sides: @Composable (Modifier) -> Unit = { modifier ->
+            Crossfade(side, modifier, tween(280), label = "side") { now ->
+                when (now) {
+                    Side.Cover -> Big(song, player)
+                    Side.Words -> LyricsPage(song, player)
+                    Side.Next -> UpNext(player)
+                }
             }
         }
+        // A phone on its side has room beside the cover, and none under it.
+        if (this@BoxWithConstraints.maxWidth > this@BoxWithConstraints.maxHeight) Row(Modifier.weight(1f).fillMaxWidth()) {
+            sides(Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.weight(1.1f).fillMaxHeight(), Arrangement.Center) { Controls(song, curtain, side) { side = it } }
+        } else {
+            sides(Modifier.weight(1f).fillMaxWidth())
+            Controls(song, curtain, side) { side = it }
+        }
+    }
+}
+
+/** What is under the cover: the song's name, its line and the buttons. */
+@Composable
+private fun Controls(song: Song, curtain: Curtain, side: Side, change: (Side) -> Unit) {
+    val app = App.it
+    val player = app.player
+    val paint = LocalPaint.current
+    val scope = rememberCoroutineScope()
+    Column {
         Row(Modifier.padding(start = 26.dp, end = 16.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Words(song.name, size = 25, weight = 800)
                 Words(song.by, size = 17, color = { paint.muted })
             }
-            IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", side = 52.dp, glyph = 27.dp, color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
+            if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", side = 52.dp, glyph = 27.dp, color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
         }
         SeekLine(player)
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -177,11 +227,11 @@ fun NowPage(curtain: Curtain) = BoxWithConstraints(Modifier.fillMaxSize()) {
                 Alignment.Center,
             ) { Glyph(if (player.playing) Icons.pause else Icons.play, side = 34.dp) { paint.onAccent } }
             IconButton(Icons.next, "Next song", side = 60.dp, glyph = 30.dp) { player.next() }
-            IconButton(if (player.repeat == Repeat.One) Icons.repeatOne else Icons.repeat, "Repeat", side = 50.dp, on = player.repeat != Repeat.Off) { player.changeRepeat() }
+            IconButton(if (player.repeat == Repeat.One) Icons.repeatOne else Icons.repeat, when (player.repeat) { Repeat.Off -> "Repeat"; Repeat.All -> "Repeats the list"; Repeat.One -> "Repeats this song" }, side = 50.dp, on = player.repeat != Repeat.Off) { player.changeRepeat() }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
-            Tab(Icons.lyrics, "Lyrics", side == Side.Words, Modifier.weight(1f)) { side = if (side == Side.Words) Side.Cover else Side.Words }
-            Tab(Icons.queue, "Up next", side == Side.Next, Modifier.weight(1f)) { side = if (side == Side.Next) Side.Cover else Side.Next }
+            Tab(Icons.lyrics, "Lyrics", side == Side.Words, Modifier.weight(1f)) { change(if (side == Side.Words) Side.Cover else Side.Words) }
+            Tab(Icons.queue, "Up next", side == Side.Next, Modifier.weight(1f)) { change(if (side == Side.Next) Side.Cover else Side.Next) }
             IconButton(Icons.equaliser, "Equaliser", side = 46.dp, on = app.sound.on) {
                 scope.launch { curtain.close() }
                 app.go(Place.Sound)
@@ -207,24 +257,50 @@ private fun Tab(icon: Icon, name: String, on: Boolean, modifier: Modifier, press
     }
 }
 
+/** The cover, with whatever the look puts around it: a record, a photo's frame or a tape. */
 @Composable
-private fun Big(song: Song, player: Player) = Box(Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 10.dp), Alignment.Center) {
+private fun Big(song: Song, player: Player) {
     val paint = LocalPaint.current
     val size by animateFloatAsState(if (player.playing) 1f else 0.9f, spring(0.7f, 260f), label = "cover")
-    Box(
-        Modifier.squareIn().graphicsLayer { scaleX = size; scaleY = size }.drawBehind {
-            // Light of the song around its cover.
-            val far = this.size.width * 0.78f
-            drawCircle(Brush.radialGradient(listOf(paint.accent.copy(alpha = 0.30f), paint.accent.copy(alpha = 0f)), radius = far), far)
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = if (paint.big) 12.dp else 26.dp, vertical = 10.dp), Alignment.Center) {
+        val room = minOf(maxWidth, maxHeight)
+        val still = Modifier.graphicsLayer { scaleX = size; scaleY = size }
+        when (paint.stand) {
+            "record" -> Box(still.size(room).drawBehind {
+                val radius = this.size.width * 0.385f
+                record(paint, Offset(this.size.width - radius, this.size.height / 2), radius, paint.turned)
+            }, Alignment.CenterStart) { Cover(song.image, paint.round(8), Modifier.size(room * 0.82f), Covers.LARGE) }
+            "frame" -> Frame(song, still, minOf(maxWidth, maxHeight - 62.dp))
+            "tape" -> {
+                val tall = 92.dp
+                val side = minOf(maxWidth, maxHeight - tall - 16.dp)
+                val place = rememberPlace(player, 1000)
+                Column(still, Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+                    Cover(song.image, paint.round(8), Modifier.size(side), Covers.LARGE)
+                    Box(Modifier.size(minOf(side, 250.dp), tall).drawBehind { tape(paint, paint.turned, if (player.length > 0) place.value / player.length.toFloat() else 0f) })
+                }
+            }
+            else -> Box(still.size(room).drawBehind {
+                // Light of the song around its cover.
+                val far = this.size.width * 0.78f
+                drawCircle(Brush.radialGradient(listOf(paint.accent.copy(alpha = 0.30f), paint.accent.copy(alpha = 0f)), radius = far), far)
+            }) { Cover(song.image, paint.round(26), Modifier.fillMaxSize(), Covers.LARGE) }
         }
-    ) { Cover(song.image, paint.round(26), Modifier.fillMaxSize(), Covers.LARGE) }
+    }
 }
 
-/** As large a square as fits. */
-private fun Modifier.squareIn() = layout { measurable, room ->
-    val side = minOf(room.maxWidth, room.maxHeight)
-    val whole = measurable.measure(Constraints.fixed(side, side))
-    layout(side, side) { whole.place(0, 0) }
+/** The cover in a frame like a photo's, with the song's name written under it. */
+@Composable
+private fun Frame(song: Song, modifier: Modifier, wide: Dp) {
+    Column(
+        modifier.width(wide).drawBehind {
+            drawRoundRect(Color.Black.copy(alpha = 0.28f), Offset(0f, 7.dp.toPx()), cornerRadius = CornerRadius(5.dp.toPx()))
+            drawRoundRect(Color(0xFFF8F5EE), cornerRadius = CornerRadius(4.dp.toPx()))
+        }.padding(14.dp),
+    ) {
+        Cover(song.image, RoundedCornerShape(2.dp), Modifier.size(wide - 28.dp), Covers.LARGE)
+        Words(song.name, Modifier.fillMaxWidth().padding(top = 13.dp, bottom = 3.dp), 20, 700, align = TextAlign.Center, color = { Color(0xFF2B2018) })
+    }
 }
 
 @Composable
@@ -232,18 +308,35 @@ private fun SeekLine(player: Player) {
     val paint = LocalPaint.current
     val place = rememberPlace(player)
     var held by remember { mutableFloatStateOf(-1f) }
+    val heights = remember(player.song?.uri) { outline(player.song?.uri.orEmpty(), 120) }
     val part = { if (held >= 0f) held else if (player.length > 0) place.value / player.length.toFloat() else 0f }
     Column(Modifier.padding(horizontal = 26.dp, vertical = 4.dp)) {
         Box(
-            Modifier.fillMaxWidth().height(30.dp).pointerInput(player.song) {
+            Modifier.fillMaxWidth().height(40.dp).semantics {
+                contentDescription = "Place in the song"
+                stateDescription = "${clock(place.value)} of ${clock(player.length)}"
+                progressBarRangeInfo = ProgressBarRangeInfo(part().coerceIn(0f, 1f), 0f..1f)
+                setProgress { player.seek((it * player.length).toLong()); true }
+            }.pointerInput(player.song) {
                 awaitEachGesture {
                     val first = awaitFirstDown()
                     held = (first.position.x / size.width).coerceIn(0f, 1f)
-                    horizontalDrag(first.id) { held = (it.position.x / size.width).coerceIn(0f, 1f); it.consume() }
-                    player.seek((held * player.length).toLong())
-                    held = -1f
+                    try {
+                        // What another finger or a call broke off changes nothing.
+                        if (horizontalDrag(first.id) { held = (it.position.x / size.width).coerceIn(0f, 1f); it.consume() }) player.seek((held * player.length).toLong())
+                    } finally {
+                        held = -1f
+                    }
                 }
-            }.drawBehind { line(paint, part(), 5.dp.toPx(), if (held >= 0f) 10.dp.toPx() else 7.dp.toPx()) }.testTag("line")
+            }.drawBehind {
+                val touched = held >= 0f
+                when (paint.line) {
+                    "wave" -> bars(paint, part(), heights)
+                    "blocks" -> bars(paint, part(), null)
+                    "thin" -> line(paint, part(), 2.dp.toPx(), if (touched) 8.dp.toPx() else 4.dp.toPx())
+                    else -> line(paint, part(), 5.dp.toPx(), if (touched) 10.dp.toPx() else 7.dp.toPx())
+                }
+            }.testTag("line")
         )
         Row {
             Words(clock((part() * player.length).toLong()), Modifier.weight(1f), 13, color = { paint.muted })

@@ -1,20 +1,30 @@
 package kelpline
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.provider.MediaStore
 import android.system.Os
 import android.telephony.TelephonyManager
+import android.webkit.CookieManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +52,32 @@ sealed interface Place {
     data object Devices : Place
     data object Sound : Place
     data object Paste : Place
+    /** One page of the settings. */
+    data class Options(val part: Part) : Place
+    data object Downloads : Place
+    /** Songs from the PC. */
+    data object Door : Place
+    data object Free : Place
+    data class Release(val tile: Tile) : Place
 }
+
+/** What one of Spotify's own pages is open for, inside Kelpline. */
+sealed interface Visit {
+    /** The entry that Spotify wants everybody to have for an app like this. */
+    data object Make : Visit
+    data class Agree(val address: String) : Visit
+}
+
+/** What a page has read. It stays for as long as one can go back to it, so that it is as it was. */
+class Memory {
+    private val all = HashMap<Any, Any?>()
+    operator fun get(name: Any) = all[name]
+    operator fun set(name: Any, what: Any?) { all[name] = what }
+    @Suppress("UNCHECKED_CAST")
+    fun <T> keep(name: Any, make: () -> T): T = all.getOrPut(name, make) as T
+}
+
+val LocalMemory = staticCompositionLocalOf { Memory() }
 
 /** Whose account is connected. */
 class Person(val name: String, val image: String?)
@@ -63,6 +98,8 @@ class App : Application() {
     companion object {
         lateinit var it: App
             private set
+        const val DASHBOARD = "https://developer.spotify.com/dashboard"
+        const val CREATE = "$DASHBOARD/create"
         val AUDIO = if (Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
     }
 
@@ -73,6 +110,7 @@ class App : Application() {
         private set
     lateinit var sound: Sound
         private set
+    val downloads = Downloads(scope)
     private lateinit var kept: SharedPreferences
 
     val places = mutableStateListOf<Place>(Place.Home)
@@ -112,6 +150,9 @@ class App : Application() {
         private set
     var accountProblem by mutableStateOf<String?>(null)
         private set
+    /** Spotify's page that is open over everything else. */
+    var visit by mutableStateOf<Visit?>(null)
+        private set
     /** The ready-made looks, once they were shown. */
     var looks by mutableStateOf<List<Pair<String, Colours>>>(emptyList())
         private set
@@ -126,9 +167,15 @@ class App : Application() {
     var wordsEarly by mutableIntStateOf(0)
         private set
 
+    /** Goes up whenever something to hear with is plugged in or taken away. */
+    private var outputs by mutableIntStateOf(0)
+
     override fun onCreate() {
         super.onCreate()
         it = this
+        ContextCompat.registerReceiver(this, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, news: Intent) = player.unplugged()
+        }, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
         // Checks have made-up services on the PC, whose address is in this file.
         if (checking) File(getExternalFilesDir(null), "site").takeIf { it.exists() }?.readLines()?.let { (site, account) ->
             Os.setenv("KELPLINE_CHECK_OPEN", site, true)
@@ -148,10 +195,11 @@ class App : Application() {
         Covers.begin(this)
         paint = Paint(Colours(Core.now("colours", "look" to look) as JSONObject))
         player = Player(this, scope)
-        sound = Sound({ kept.edit().putString("sound", it.toString()).apply() }, JSONObject(kept.getString("sound", null) ?: "{}"))
+        sound = Sound(scope, { kept.edit().putString("sound", it.toString()).apply() }, JSONObject(kept.getString("sound", null) ?: "{}"))
         savedLooks = JSONArray(kept.getString("saved_looks", null) ?: "[]").things().map { it.getString("name") to it.getJSONObject("look") }
         follow()
         restore()
+        scope.launch { sound.begin() }
         scope.launch(Dispatchers.IO) { Covers.tidy() }
     }
 
@@ -177,14 +225,24 @@ class App : Application() {
             }
         }
         scope.launch {
-            snapshotFlow { Triple(player.throughSpotify, player.playing, player.away != null) }.collectLatest { (web, playing, away) ->
-                sound.follow(if (web) Sound.PHONE else MusicService.filesSound ?: Sound.PHONE, playing && !away)
-                if (web && playing) {
-                    delay(900)
-                    sound.again()
-                }
+            // It is there before the first sound, as putting it on later could be heard.
+            snapshotFlow { player.away == null && (player.playing || player.starting) }.collectLatest { sound.follow(it) }
+        }
+        scope.launch {
+            snapshotFlow { (player.throughSpotify && player.playing && player.away == null) to outputs }.collectLatest { (playing, _) ->
+                if (!playing) return@collectLatest
+                delay(900)
+                if (sound.early) player.softly { sound.again() }
             }
         }
+        getSystemService(AudioManager::class.java).registerAudioDeviceCallback(object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = moved()
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = moved()
+            private fun moved() {
+                sound.moved()
+                outputs++
+            }
+        }, null)
         scope.launch {
             snapshotFlow { player.song to version }.collectLatest { (song, _) ->
                 loved = song != null && runCatching { Core.call("is_liked", "uri" to song.uri) as Boolean }.getOrDefault(false)
@@ -203,24 +261,32 @@ class App : Application() {
         connecting = true
         code = Core.thing("account").word("app").orEmpty()
         var wait = 4_000L
+        var first = true
         while (account == null) {
             try {
                 (Core.call("restore") as? JSONObject)?.let { welcome(it) }
                 break
             } catch (problem: Core.Problem) {
                 // Without internet it goes on without the account, and tries again in a while.
-                accountProblem = problem.message
-                connecting = false
-                load()
-                refresh()
+                if (signing?.isActive != true) {
+                    accountProblem = problem.message
+                    connecting = false
+                }
+                if (first) {
+                    refresh()
+                    load()
+                }
+                first = false
                 if (code.isEmpty() && !checking || "ended" in problem.message.orEmpty()) return@launch
             }
             delay(wait)
             wait = (wait * 2).coerceAtMost(60_000)
         }
+        // Somebody is signing in by hand just now, which goes on by itself.
+        if (signing?.isActive == true) return@launch
         connecting = false
-        load()
         refresh()
+        load()
     }
 
     private fun welcome(person: JSONObject) {
@@ -231,8 +297,71 @@ class App : Application() {
         scope.launch { player.voice.begin() }
     }
 
+    /**
+     * The one button for everybody. Spotify wants an entry of the user's own first, which is
+     * made once, and then only that they agree.
+     */
+    fun logIn() {
+        welcomeDone()
+        accountProblem = null
+        entry = null
+        if (code.isEmpty()) visit = Visit.Make else agree(code)
+    }
+
+    /** The entry that was just made. */
+    private var entry: String? = null
+
+    private fun agree(id: String) = connect(id) { visit = Visit.Agree(it) }
+
+    /** Spotify has made the user's entry. If the rest is put off, it needn't be made again. */
+    fun made(id: String) {
+        // Its page says so more than once.
+        if (visit != Visit.Make || entry == id) return
+        entry = id
+        code = id
+        scope.launch { runCatching { Core.call("remember", "id" to id) } }
+        agree(id)
+    }
+
+    /** Makes a new entry, for when the old one is gone. */
+    fun makeAgain() {
+        accountProblem = null
+        entry = null
+        visit = Visit.Make
+    }
+
+    /** Closes Spotify's page before it is done. */
+    fun endVisit() {
+        if (visit is Visit.Agree) giveUp()
+        visit = null
+    }
+
+    /** Goes on with it in the user's own browser. */
+    fun visitOutside(open: (String) -> Unit) {
+        when (val now = visit) {
+            is Visit.Agree -> open(now.address)
+            Visit.Make -> {
+                open(CREATE)
+                moreWays = true
+                go(Place.Account)
+            }
+            null -> {}
+        }
+        visit = null
+    }
+
+    /** Whether the page of the account shows the ways besides the one button. */
+    var moreWays by mutableStateOf(false)
+    private var signing: Job? = null
+
     /** Gives Spotify's page for signing in to `open`, and waits until that is done. */
-    fun connect(id: String, open: (String) -> Unit) = scope.launch {
+    fun connect(id: String, open: (String) -> Unit) {
+        // One that still waits is of no use any more, and says nothing.
+        signing?.cancel()
+        signing = scope.launch { signIn(id, open) }
+    }
+
+    private suspend fun signIn(id: String, open: (String) -> Unit) {
         accountProblem = null
         connecting = true
         try {
@@ -240,12 +369,15 @@ class App : Application() {
             welcome(Core.thing("connected"))
             code = id.trim()
             home = HomeData()
-            load()
             refresh()
+            load()
             goMain(Place.Home)
         } catch (problem: Core.Problem) {
             accountProblem = problem.message
+            // Whoever closed the page knows that it isn't done.
+            if (visit != null) said = problem.message
         }
+        visit = null
         connecting = false
     }
 
@@ -254,6 +386,8 @@ class App : Application() {
     fun leave() = change("Your account is disconnected") {
         player.leave()
         Core.call("leave")
+        // Spotify's pages in here forget who signed in, too.
+        CookieManager.getInstance().removeAllCookies(null)
         account = null
         home = HomeData()
         load()
@@ -262,28 +396,72 @@ class App : Application() {
     // The home page.
 
     private var finding: Job? = null
+    /** Whose page is being read, and which state of the library. */
+    private var findingFor: Pair<Person?, Int>? = null
+    private var findAgain = false
+    /** Tries once more after a while if something was missing, and how often it did. */
+    private var later: Job? = null
+    private var tries = 0
 
+    /**
+     * Reads what the home page shows. If it is being read already, that is enough, unless
+     * something changed since it began: then it is read once more after that. What is read
+     * for somebody else, or for nobody, is of no use any more and doesn't hold it up.
+     */
     fun load() {
-        if (finding?.isActive == true) return
+        val now = account to version
+        if (findingFor != now) tries = 0
+        val before = findingFor?.takeIf { finding?.isActive == true }
+        if (before != null && before.first === now.first) {
+            findAgain = findAgain || before != now
+            return
+        }
+        finding?.cancel()
         finding = scope.launch {
-            homeProblem = null
-            try {
-                val own = Core.thing("home")
-                val kept = Core.thing("kept")
-                show(own, kept.getJSONObject("picks"))
-                if (kept.getBoolean("renew")) {
-                    looking = home.popular.isEmpty()
-                    show(own, Core.thing("picks", "country" to country()))
-                }
-            } catch (problem: Core.Problem) {
-                homeProblem = problem.message
+            var whole: Boolean
+            do {
+                findAgain = false
+                findingFor = account to version
+                whole = read()
+            } while (findAgain)
+            later?.cancel()
+            // Right after signing in Spotify can be asked for too much at once.
+            if (!whole && tries < 5) later = scope.launch {
+                delay(8_000L shl tries++)
+                load()
             }
-            looking = false
         }
     }
 
-    private fun show(own: JSONObject, picks: JSONObject) {
-        home = HomeData(own.songs("heard"), own.songs("often"), own.tiles("artists"), picks.songs("for_you"), picks.songs("popular"), picks.tiles("albums"), picks.tiles("artists"))
+    /** Whether all of it could be read. */
+    private suspend fun read(): Boolean {
+        looking = false
+        homeProblem = null
+        val own = try {
+            Core.thing("home")
+        } catch (problem: Core.Problem) {
+            homeProblem = problem.message
+            null
+        }
+        try {
+            val kept = Core.thing("kept")
+            show(own, kept.getJSONObject("picks"))
+            if (kept.getBoolean("renew")) {
+                looking = home.popular.isEmpty()
+                show(own, Core.thing("picks", "country" to country()))
+            }
+        } catch (problem: Core.Problem) {
+            homeProblem = homeProblem ?: problem.message
+        }
+        looking = false
+        return own != null && !own.optBoolean("missing") && homeProblem == null
+    }
+
+    /** What couldn't be read this time stays as it was. */
+    private fun show(own: JSONObject?, picks: JSONObject) {
+        val often = own?.songs("often")?.ifEmpty { null } ?: home.often
+        val artists = own?.tiles("artists")?.ifEmpty { null } ?: home.favourites
+        home = HomeData(own?.songs("heard") ?: home.heard, often, artists, picks.songs("for_you"), picks.songs("popular"), picks.tiles("albums"), picks.tiles("artists"))
     }
 
     private fun country(): String {
@@ -318,20 +496,32 @@ class App : Application() {
         Core.call("like", "uri" to there.uri, "liked" to liked, "song" to there.json())
     }
 
+    /**
+     * Whether the library that is open can keep this song. With an account that is Spotify's,
+     * which doesn't know the files on this phone. Playlists of this phone take them anyway.
+     */
+    fun canLike(song: Song) = account == null || !song.isFile
+
     /** The song as Spotify knows it, which a connected account needs. */
     suspend fun onSpotify(song: Song): Song =
         if (account == null) song else player.lookUp(song) ?: throw Core.Problem("Spotify doesn't have this song.")
 
-    /** The music on this phone, by name. */
-    suspend fun files(): List<Song> = withContext(Dispatchers.IO) {
+    /** The music on this phone, by name, or only what Kelpline has put there. */
+    suspend fun files(own: Boolean = false): List<Song> = withContext(Dispatchers.IO) {
         val all = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val columns = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.DURATION,
         )
         val songs = mutableListOf<Song>()
-        val which = "${MediaStore.Audio.Media.IS_MUSIC} != 0" + if (checking) " AND ${MediaStore.Audio.Media.DATA} LIKE '%/Kelpline check/%'" else ""
-        contentResolver.query(all, columns, which, null, MediaStore.Audio.Media.TITLE)?.use { row ->
+        val which = "${MediaStore.Audio.Media.IS_MUSIC} != 0" + if (own || checking) " AND ${MediaStore.Audio.Media.DATA} LIKE '%/Music/${downloads.folder}/%'" else ""
+        val found = try {
+            contentResolver.query(all, columns, which, null, MediaStore.Audio.Media.TITLE)
+        } catch (_: SecurityException) {
+            // Android hasn't allowed it yet.
+            null
+        }
+        found?.use { row ->
             while (row.moveToNext()) {
                 val cover = ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, row.getLong(4)).toString()
                 val artist = row.getString(2)?.takeIf { it != MediaStore.UNKNOWN_STRING } ?: "Unknown artist"
@@ -348,9 +538,16 @@ class App : Application() {
     /** Whether this is the copy for checks. It plays without a sound, and only its own files. */
     val checking get() = packageName.endsWith(".check")
 
-    val mayReadFiles get() = checkSelfPermission(AUDIO) == PackageManager.PERMISSION_GRANTED
 
     // Going places.
+
+    private val memories = HashMap<Place, Memory>()
+
+    fun memory(place: Place) = memories.getOrPut(place) { Memory() }
+
+    private fun forget() {
+        memories.keys.retainAll { it in places || it == Place.Home || it == Place.Search || it == Place.Library }
+    }
 
     fun go(place: Place) {
         if (places.last() != place) places += place
@@ -361,6 +558,7 @@ class App : Application() {
         places.clear()
         if (place != Place.Home) places += Place.Home
         places += place
+        forget()
     }
 
     fun open(tile: Tile) = go(
@@ -373,6 +571,7 @@ class App : Application() {
 
     fun back() {
         if (places.size > 1) places.removeAt(places.lastIndex)
+        forget()
     }
 
     // Preferences.

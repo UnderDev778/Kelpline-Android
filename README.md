@@ -11,16 +11,24 @@ Spotify's app, and also plays your own files.</p>
 
 ![A drop of glass that is slid from page to page](docs/shots/glass.png)
 
+The pictures are of version 0.1.0. Newer ones have more looks and other settings.
+
 - **In the song's colours.** The whole app takes its colours from the cover of the song that
-  plays, and goes over to the next one smoothly. 25 looks, and everything in them can be
-  changed.
+  plays, and goes over to the next one smoothly.
+- **33 looks, and some are built differently.** Records and tapes that turn, stars or a horizon
+  behind every page, a wave in place of the line, bars that float or lie at the edge.
+  Everything in them can be changed.
 - **Sing along.** The words light up letter by letter as they are sung, and glow. Press a line
   to jump there.
 - **A bar of liquid glass.** Hold it, and a drop comes off that you slide to another page.
 - **Plays by itself.** Spotify's app isn't needed. Playlists, liked songs, search, the queue,
   shuffle, a sleep timer, and moving the music to your television or speaker.
-- **Loud.** An equaliser with ready-made sounds, and extra volume.
+- **Loud.** An equaliser whose line you pull with your finger, ready-made sounds, sounds of your
+  own, and extra volume.
 - **Your own files** play as well, without any account.
+- **Without internet.** Keep your own files in Kelpline, copy songs from your PC over your Wi-Fi,
+  and download music that its makers give away. Songs from Spotify are protected and can't be
+  saved.
 - **Light.** The download is 8 MB. It opens in a blink and keeps playing with the screen off.
 
 There is also [Kelpline for Windows](https://github.com/UnderDev778/Kelpline). A look that you
@@ -41,17 +49,18 @@ bends light from Android 13 on, and blurs from Android 12 on.
 **This needs Spotify Premium.** On phones, Spotify lets only Premium accounts play in other
 apps. With a Free account you can use Kelpline for Windows, and here your own files.
 
-Spotify also wants every app like this to have a code of your own. It takes about five minutes,
-once, and Kelpline shows each step under the person at the top right:
+Press the person at the top right, and then **Log in with Spotify**. Spotify also wants every app
+like this to be registered under your own name, once. Kelpline opens Spotify's page for that and
+fills it in:
 
-1. Open [Spotify's page for developers](https://developer.spotify.com/dashboard), sign in and
-   press **Create app**. Choose any name, tick **Web API** and **Web Playback SDK**, and enter
-   this address: `http://127.0.0.1:8000/callback`
-2. Copy the **Client ID** and paste it in Kelpline.
-3. Press **Sign in to Spotify**. You type your password on Spotify's own page, and Kelpline
-   never sees it.
+1. Sign in on Spotify's own page. Kelpline doesn't read what you type there.
+2. Read Spotify's terms, tick them and press **Save**. That part is only yours to do.
+3. Kelpline takes the Client ID from the address of the page, and asks Spotify to let you in.
 
-If you use Kelpline for Windows with a code of your own, take the same one.
+Signing in with Google doesn't work on a page inside an app, because Google doesn't allow it.
+Take your e-mail address, or **More ways** and then your browser. There you can also enter a
+Client ID that you have already, such as the one from Kelpline for Windows. The address to give
+to Spotify is `http://127.0.0.1:8000/callback`.
 
 ## Good to know
 

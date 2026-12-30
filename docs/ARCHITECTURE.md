@@ -9,6 +9,8 @@
     `songlist.rs`.
   - `crates/kelp-phone` is the bridge. There is one way in: a question by name with JSON, and an
     answer in JSON. The few things that the shared files take from GPUI are in `colour.rs`.
+    `free.rs` finds and downloads music from the Internet Archive, only with a licence that allows
+    it. `receive.rs` is the small page that takes songs from a PC in the same Wi-Fi.
 - `app/` is the app, in Kotlin with Compose and without Material.
 
 | File | Has |
@@ -18,10 +20,15 @@
 | `Player.kt` | The order of the songs, whoever makes the sound |
 | `Voice.kt` | Spotify's web player, on a page that nobody sees |
 | `MusicService.kt` | Files, and what Android shows on the lock screen |
+| `Fade.kt` | Quiet for a moment around a skip, so that nothing ticks |
 | `Sound.kt` | Equaliser and extra volume, through Android's own sound effects |
-| `Paint.kt`, `Parts.kt` | Colours that move from song to song, glass, buttons, rows |
+| `Downloads.kt` | Songs that are saved on the phone |
+| `Paint.kt`, `Parts.kt` | Colours that move from song to song, buttons, rows |
+| `Glass.kt`, `Scene.kt` | Panels of glass, and what is drawn behind the pages |
 | `Tabs.kt` | The bar at the bottom with its drop of glass |
-| `Now.kt`, `Lyrics.kt`, `Pages.kt`, `Settings.kt` | The pages |
+| `Login.kt` | Logging in, on Spotify's own page inside Kelpline |
+| `Now.kt`, `Lyrics.kt`, `Pages.kt`, `Files.kt`, `Paste.kt` | The pages |
+| `Settings.kt`, `Looks.kt`, `Equaliser.kt` | The settings |
 
 Colours are only read while drawing, so a new song needs no new layout. The drop of glass is a
 small shader that sees the page and the bar behind it.

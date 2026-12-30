@@ -162,10 +162,10 @@ private fun Timed(lines: List<Verse>, player: Player) = BoxWithConstraints(Modif
         }
     }
     Row(Modifier.align(Alignment.TopEnd).padding(end = 18.dp).glass(app.paint, 18.dp, 0.09f), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(Icons.minus, "Words later", side = 38.dp, glyph = 18.dp, color = { app.paint.muted }) { app.time(app.wordsEarly - 100) }
+        IconButton(Icons.minus, "Words later", side = 40.dp, glyph = 18.dp, color = { app.paint.muted }) { app.time(app.wordsEarly - 100) }
         val off = app.wordsEarly
         Words(if (off == 0) "Timing" else "%+.1f s".format(off / 1000f), size = 14, color = { app.paint.muted })
-        IconButton(Icons.add, "Words earlier", side = 38.dp, glyph = 18.dp, color = { app.paint.muted }) { app.time(app.wordsEarly + 100) }
+        IconButton(Icons.add, "Words earlier", side = 40.dp, glyph = 18.dp, color = { app.paint.muted }) { app.time(app.wordsEarly + 100) }
     }
 }
 

@@ -4,14 +4,18 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.session.MediaSession
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -20,6 +24,7 @@ import com.google.common.util.concurrent.ListenableFuture
  * Keeps the music going while the app isn't in sight, and gives Android what it shows on the
  * lock screen. Files are played here, and Spotify's songs by its web player.
  */
+@OptIn(UnstableApi::class)
 class MusicService : MediaSessionService() {
     companion object {
         private var running: MusicService? = null
@@ -27,17 +32,23 @@ class MusicService : MediaSessionService() {
         /** Shows the web player's songs on the lock screen, or the files again. */
         fun show(web: Boolean) {
             val service = running ?: return
-            val player = if (web) service.face else service.engine
+            val player = if (web) service.face else service.files
             if (service.session.player !== player) service.session.player = player
         }
 
         fun news() = running?.face?.news()
+
+        /** How loud the files are, from 0 to 1. Checks are always silent. */
+        fun volume(part: Float) {
+            running?.engine?.volume = if (App.it.checking) 0f else part
+        }
 
         /** Which sound of the phone the files make. */
         val filesSound get() = running?.engine?.audioSessionId
     }
 
     private lateinit var engine: ExoPlayer
+    private lateinit var files: Player
     private lateinit var session: MediaSession
     private val face = Face()
 
@@ -48,7 +59,8 @@ class MusicService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build()
         if (App.it.checking) engine.volume = 0f
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        session = MediaSession.Builder(this, engine).setSessionActivity(open).setCallback(Addresses).build()
+        files = Files(engine)
+        session = MediaSession.Builder(this, files).setSessionActivity(open).setCallback(Addresses).build()
         setMediaNotificationProvider(DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.icon_one) })
         running = this
         show(App.it.player.throughSpotify)
@@ -59,8 +71,18 @@ class MusicService : MediaSessionService() {
         override fun onAddMediaItems(
             session: MediaSession, who: MediaSession.ControllerInfo, items: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(
-            items.map { it.buildUpon().setUri(Uri.parse(it.mediaId)).build() }.toMutableList()
+            // Other apps can reach this service as well, and only get to play what Kelpline would.
+            items.filter { it.mediaId.startsWith("content:") || it.mediaId.startsWith("https://archive.org/download/") }
+                .map { it.buildUpon().setUri(Uri.parse(it.mediaId)).build() }.toMutableList()
         )
+    }
+
+    /** The player of files. Android's buttons for other songs press Kelpline's own, which fade. */
+    private class Files(engine: ExoPlayer) : ForwardingPlayer(engine) {
+        override fun seekToNext() = App.it.player.next()
+        override fun seekToNextMediaItem() = App.it.player.next()
+        override fun seekToPrevious() = App.it.player.previous()
+        override fun seekToPreviousMediaItem() = App.it.player.previous()
     }
 
     override fun onGetSession(who: MediaSession.ControllerInfo) = session
@@ -88,7 +110,7 @@ class MusicService : MediaSessionService() {
             .setIsSeekable(true).build()
 
         override fun getState(): State {
-            val can = androidx.media3.common.Player.Commands.Builder().addAll(
+            val can = Player.Commands.Builder().addAll(
                 COMMAND_PLAY_PAUSE, COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_PREVIOUS,
                 COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, COMMAND_GET_CURRENT_MEDIA_ITEM,
                 COMMAND_GET_METADATA, COMMAND_GET_TIMELINE,

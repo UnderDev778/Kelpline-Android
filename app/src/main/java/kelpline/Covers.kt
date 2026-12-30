@@ -100,6 +100,9 @@ object Covers {
         address == given?.first -> given?.second
         address.startsWith("content:") && Build.VERSION.SDK_INT >= 29 ->
             context.contentResolver.loadThumbnail(Uri.parse(address), Size(side, side), null)
+        // Before Android 10 they are at another address.
+        address.startsWith("content:") -> context.contentResolver.openInputStream(Uri.parse("content://media/external/audio/albumart/${address.substringAfterLast('/')}"))
+            ?.use(BitmapFactory::decodeStream)
         else -> null
     }
 

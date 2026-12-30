@@ -15,6 +15,8 @@ import android.webkit.RenderProcessGoneDetail
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,7 +37,9 @@ class Voice(private val context: Context, private val scope: CoroutineScope, pri
 
     private val main = Handler(Looper.getMainLooper())
     private var page: WebView? = null
-    private var ready = CompletableDeferred<String>()
+    private var ready = CompletableDeferred<String?>()
+    /** One start after the other, so that the last one that was asked for is the last to arrive. */
+    private val turn = Mutex()
     /** Spotify's ID for this phone while its player is connected. */
     var device: String? = null
         private set
@@ -43,14 +47,17 @@ class Voice(private val context: Context, private val scope: CoroutineScope, pri
     /** Loads the player if it isn't there yet, and waits until Spotify knows it. */
     suspend fun begin(): String? {
         if (page == null) load()
-        return device ?: withTimeoutOrNull(20_000) { ready.await() }
+        val there = device ?: withTimeoutOrNull(20_000) { ready.await() }
+        // A page that couldn't load doesn't come right by itself, so the next press loads it anew.
+        if (there == null) end()
+        return there
     }
 
     suspend fun play(songs: List<Song>, ms: Long = 0) {
         val device = begin() ?: throw Core.Problem("Spotify's player doesn't answer. Check your internet connection.")
         // Browsers only let a page play after a press, which was in Kelpline here.
         run("player.activateElement()")
-        Core.call("start", "device" to device, "uris" to songs.map { it.uri }, "from" to ms)
+        turn.withLock { Core.call("start", "device" to device, "uris" to songs.map { it.uri }, "from" to ms) }
         if (StandIn.player != null) run("player.put(${JSONArray(songs.map { it.json() })}, $ms)")
     }
 
@@ -63,6 +70,7 @@ class Voice(private val context: Context, private val scope: CoroutineScope, pri
         page?.destroy()
         page = null
         device = null
+        ready.complete(null)
         ready = CompletableDeferred()
     }
 
@@ -95,7 +103,7 @@ class Voice(private val context: Context, private val scope: CoroutineScope, pri
                     return true
                 }
             }
-            val player = StandIn.player?.let { "<script>$it</script>" } ?: "<script src=\"https://sdk.scdn.co/spotify-player.js\"></script>"
+            val player = StandIn.player?.let { "<script>$it</script>" } ?: "<script src=\"https://sdk.scdn.co/spotify-player.js\" onerror=\"say('offline')\"></script>"
             loadDataWithBaseURL(HOME, PAGE + player, "text/html", "utf-8", null)
         }
     }
@@ -116,7 +124,10 @@ class Voice(private val context: Context, private val scope: CoroutineScope, pri
             "token" -> scope.launch {
                 runCatching { Core.call("token") as String }
                     .onSuccess { run("give(${JSONObject.quote(it)})") }
-                    .onFailure { tell(Said.Problem(it.message.orEmpty())) }
+                    .onFailure {
+                        tell(Said.Problem(it.message.orEmpty()))
+                        ready.complete(null)
+                    }
             }
             "ready" -> {
                 device = what
@@ -127,6 +138,8 @@ class Voice(private val context: Context, private val scope: CoroutineScope, pri
                 ready = CompletableDeferred()
             }
             "state" -> if (what == "null") tell(Said.Away) else tell(stateOf(JSONObject(what)))
+            // Whoever waits for it hears that it doesn't answer.
+            "offline" -> ready.complete(null)
             "account" -> tell(Said.Free)
             "blocked" -> tell(Said.Problem("Android held the music back. Press play once more."))
             else -> {

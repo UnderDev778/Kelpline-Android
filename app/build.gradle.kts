@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.underdev778.kelpline"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // Nearly every phone since 2017. The Rust part is built for this one.
         ndk { abiFilters += "arm64-v8a" }
     }

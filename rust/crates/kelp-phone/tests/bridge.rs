@@ -1,7 +1,12 @@
 //! The bridge as the Android app uses it, without a network.
 
+use std::sync::{Mutex, PoisonError};
+
 use kelp_phone::{ask, cover};
 use serde_json::{Value, json};
+
+/// Signing in always uses the same address on this phone, so one test waits for the other.
+static SIGNING: Mutex<()> = Mutex::new(());
 
 fn get(what: &str, with: Value) -> Value {
     let reply: Value = serde_json::from_str(&ask(what, &with.to_string())).unwrap();
@@ -74,11 +79,12 @@ fn colours_come_from_the_cover_and_the_look() {
     assert_eq!(dim["ground"].as_u64().unwrap() & 0xfe_fefe, 0);
     let paper = get("colours", json!({ "look": { "skin": "paper" } }));
     assert_eq!(paper["light"], true);
-    assert_eq!(get("looks", json!({})).as_array().unwrap().len(), 25);
+    assert_eq!(get("looks", json!({})).as_array().unwrap().len(), 33);
 }
 
 #[test]
 fn signing_in_starts_with_spotifys_page() {
+    let _turn = SIGNING.lock().unwrap_or_else(PoisonError::into_inner);
     let page = get(
         "connect",
         json!({ "id": "0123456789abcdef0123456789abcdef" }),
@@ -119,4 +125,23 @@ fn lists_sounds_and_looks_are_the_same_as_on_windows() {
     assert_eq!((&look["skin"], &look["glow"]), (&json!("halo"), &json!(40)));
     let wrong: Value = serde_json::from_str(&ask("look_read", r#"{"text":"hello"}"#)).unwrap();
     assert!(wrong["problem"].is_string());
+}
+
+#[test]
+fn a_new_sign_in_ends_the_one_that_still_waits() {
+    let _turn = SIGNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let id = json!({ "id": "0123456789abcdef0123456789abcdef" });
+    let first = get("connect", id.clone());
+    let waiting = std::thread::spawn(|| kelp_phone::ask("connected", "{}"));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    // It has the same address on this phone, so the first one has to let go of it.
+    let second = get("connect", id);
+    assert_ne!(first, second, "each has a secret of its own");
+    let ended = waiting.join().unwrap();
+    assert!(ended.contains("problem"), "{ended}");
+    let still = std::thread::spawn(|| kelp_phone::ask("connected", "{}"));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!still.is_finished(), "the new one goes on waiting");
+    get("cancel", json!({}));
+    assert!(still.join().unwrap().contains("problem"));
 }

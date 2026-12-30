@@ -6,10 +6,10 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jni::{
@@ -31,6 +31,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 mod colour;
+#[doc(hidden)]
+pub mod free;
+#[doc(hidden)]
+pub mod receive;
 mod vault;
 #[doc(hidden)]
 pub use colour::*;
@@ -56,7 +60,9 @@ mod songlist;
 #[path = "../../../shared/theme.rs"]
 mod theme;
 
+use free::{Archive, Way};
 use palette::Tones;
+use receive::Door;
 use settings::Look;
 use theme::Theme;
 
@@ -66,13 +72,19 @@ static OPEN: OnceLock<Arc<Source>> = OnceLock::new();
 static ACCOUNT: Mutex<Option<Arc<Source>>> = Mutex::new(None);
 /// A sign-in that waits for the browser.
 static PENDING: Mutex<Option<(ClientId, PendingSignIn)>> = Mutex::new(None);
-static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Ends that sign-in. Each has its own, so that ending an old one never ends a new one.
+static CANCEL: LazyLock<Mutex<Arc<AtomicBool>>> = LazyLock::new(Mutex::default);
 /// How long the user has for signing in.
 const PATIENCE: Duration = Duration::from_secs(600);
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// The page for songs from the PC, while it is open.
+static DOOR: Mutex<Option<Door>> = Mutex::new(None);
+/// The free song that is on its way.
+static WAY: LazyLock<Way> = LazyLock::new(Way::default);
 
 /// The colours of the cover that was looked at last.
 static TONES: Mutex<Option<Tones>> = Mutex::new(None);
@@ -135,9 +147,11 @@ fn answer(what: &str, with: &With) -> Answer {
                 .map(|l| json!(l))
                 .ok_or("That isn't a look from Kelpline.".to_owned());
         }
-        "account" | "connect" | "connected" | "cancel" | "restore" | "leave" => {
+        "account" | "remember" | "connect" | "connected" | "cancel" | "restore" | "leave" => {
             return connecting(what, with);
         }
+        "free" | "free_songs" | "fetch" | "fetching" | "fetch_stop" => return given(what, with),
+        "door" | "door_news" | "door_shut" => return door(what, with),
         _ => {}
     }
     let account = lock(&ACCOUNT).clone();
@@ -150,7 +164,7 @@ fn answer(what: &str, with: &With) -> Answer {
     // The phone's own files are only in the library here.
     let here = ["uri", "song"].iter().any(|name| {
         let uri = with.0[name].as_str().or(with.0[name]["uri"].as_str());
-        uri.is_some_and(|uri| uri.starts_with("content:") || uri.starts_with("open:"))
+        uri.is_some_and(is_here)
     });
     // Suggestions grow from what was heard on this phone, with an account as well, and what
     // is kept without Spotify's help is kept here.
@@ -168,11 +182,101 @@ fn answer(what: &str, with: &With) -> Answer {
 }
 
 fn said(problem: ApiError) -> String {
-    problem.to_string()
+    let words = problem.to_string();
+    // Without an account there is no player here that could show them.
+    match words.contains("player at the side") {
+        true => "Log in with Spotify to see the songs of this playlist.".to_owned(),
+        false => words,
+    }
 }
 
 fn person(profile: Profile) -> Value {
     json!({ "name": profile.name, "image": profile.image })
+}
+
+/// Whether only the library on this phone knows this address. Free songs are no songs of
+/// Spotify's either.
+fn is_here(uri: &str) -> bool {
+    ["content:", "open:", "https://archive.org/"]
+        .iter()
+        .any(|begin| uri.starts_with(begin))
+}
+
+/// Music that may be downloaded.
+fn given(what: &str, with: &With) -> Answer {
+    let archive = archive();
+    match what {
+        "free" => archive.search(with.text("text"), with.number("from")),
+        "free_songs" => archive.songs(with.text("id")),
+        // It comes back once the song is there.
+        "fetch" => {
+            let to = PathBuf::from(with.text("to"));
+            archive
+                .fetch(with.text("uri"), &to, &WAY)
+                .map(|()| Value::Null)
+        }
+        "fetching" => {
+            let [done, whole] = [&WAY.done, &WAY.whole].map(|n| n.load(Ordering::Relaxed));
+            Ok(json!({ "done": done, "whole": whole }))
+        }
+        _ => {
+            WAY.stop.store(true, Ordering::Relaxed);
+            Ok(Value::Null)
+        }
+    }
+}
+
+fn archive() -> Archive {
+    #[cfg(feature = "screen-check")]
+    if let Some(own) = std::env::var("KELPLINE_CHECK_FREE")
+        .ok()
+        .and_then(|site| Archive::at(&site))
+    {
+        return own;
+    }
+    Archive::default()
+}
+
+/// The page through which songs come from the PC.
+fn door(what: &str, with: &With) -> Answer {
+    let mut door = lock(&DOOR);
+    match what {
+        "door" => {
+            // The old one goes first, so that the new one can have its number.
+            *door = None;
+            let ip = with
+                .text("ip")
+                .parse()
+                .map_err(|_| "This phone isn't in a Wi-Fi network.")?;
+            let new = Door::open(ip, &PathBuf::from(with.text("folder")))?;
+            let address = new.address();
+            *door = Some(new);
+            Ok(address.into())
+        }
+        "door_news" => {
+            let Some(door) = door.as_ref() else {
+                return Ok(json!({ "songs": [], "open": false }));
+            };
+            let songs = arrived(door);
+            let coming = door
+                .coming()
+                .map(|(name, part)| json!({ "name": name, "part": part }));
+            Ok(json!({ "songs": songs, "coming": coming, "open": door.is_open() }))
+        }
+        // What has come since the last time isn't lost.
+        _ => {
+            let songs = door.take().map(|old| {
+                old.shut();
+                arrived(&old)
+            });
+            Ok(json!({ "songs": songs.unwrap_or_default() }))
+        }
+    }
+}
+
+fn arrived(door: &Door) -> Vec<Value> {
+    let song = |s: receive::Song| json!({ "name": s.name, "file": s.file });
+    door.take().into_iter().map(song).collect()
 }
 
 /// Connecting an account and letting go of it.
@@ -187,24 +291,40 @@ fn connecting(what: &str, with: &With) -> Answer {
             "app": account::known_app().map(|id| id.as_str().to_owned()),
             "connected": lock(&ACCOUNT).is_some(),
         })),
+        // Spotify has made the user's entry. If the rest is put off, it needn't be made again.
+        "remember" => {
+            let id = ClientId::parse(with.text("id")).map_err(|e| e.to_string())?;
+            account::remember_app(&id).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
         // Gives the page to open, which then leads back to this phone.
         "connect" => {
             let id = ClientId::parse(with.text("id")).map_err(|e| e.to_string())?;
-            let pending = PendingSignIn::start(id.clone()).map_err(|e| e.to_string())?;
+            // An older one goes first, and leaves its place to this one within a moment.
+            std::mem::take(&mut *lock(&CANCEL)).store(true, Ordering::Relaxed);
+            *lock(&PENDING) = None;
+            let begun = Instant::now();
+            let pending = loop {
+                match PendingSignIn::start(id.clone()) {
+                    Ok(pending) => break pending,
+                    Err(e) if begun.elapsed() > Duration::from_secs(3) => return Err(e.to_string()),
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            };
             let pending = pending.for_playing();
             let page = pending.browser_url();
-            CANCEL.store(false, Ordering::Relaxed);
             *lock(&PENDING) = Some((id, pending));
             Ok(page.into())
         }
         "connected" => {
             let pending = lock(&PENDING).take();
             let (id, pending) = pending.ok_or("Nobody is signing in.")?;
-            let connection = account::connect(id, pending, PATIENCE, &CANCEL);
+            let cancel = lock(&CANCEL).clone();
+            let connection = account::connect(id, pending, PATIENCE, &cancel);
             finish(connection.map_err(|e| e.to_string())?)
         }
         "cancel" => {
-            CANCEL.store(true, Ordering::Relaxed);
+            lock(&CANCEL).store(true, Ordering::Relaxed);
             Ok(Value::Null)
         }
         "restore" => match account::restore().map_err(|e| e.to_string())? {
@@ -403,11 +523,21 @@ fn show(source: &Source, with: &With) {
 }
 
 fn home(source: &Source) -> Answer {
-    let heard = source.recent().map_err(said)?;
-    // The page can do without these.
-    let songs = source.top_songs(20).unwrap_or_default();
-    let artists = source.top_artists(14).unwrap_or_default();
-    Ok(json!({ "heard": heard, "often": songs, "artists": artists }))
+    let (heard, songs, artists) = (
+        source.recent(),
+        source.top_songs(20),
+        source.top_artists(14),
+    );
+    // The page can do without some of it, and then asks again in a while.
+    let missing = heard.is_err() || songs.is_err() || artists.is_err();
+    let heard = match heard {
+        Err(problem) if songs.is_err() => return Err(said(problem)),
+        heard => heard.unwrap_or_default(),
+    };
+    Ok(json!({
+        "heard": heard, "often": songs.unwrap_or_default(), "artists": artists.unwrap_or_default(),
+        "missing": missing,
+    }))
 }
 
 fn results(r: Results) -> Value {
@@ -545,7 +675,9 @@ pub extern "system" fn Java_kelpline_Core_download<'a>(
     address: JString<'a>,
 ) -> jbyteArray {
     let address: String = env.get_string(&address).map(Into::into).unwrap_or_default();
-    artwork::download(&address)
+    archive()
+        .picture(&address)
+        .or_else(|| artwork::download(&address))
         .and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
         .map_or(std::ptr::null_mut(), JByteArray::into_raw)
 }

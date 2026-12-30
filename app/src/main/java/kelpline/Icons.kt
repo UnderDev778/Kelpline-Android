@@ -63,6 +63,13 @@ object Icons {
     val television = Icon("M2.5 5.5h15v9.5h-15zM6.5 17.5h7M7 2.5l3 3 3-3")
     val loudspeaker = Icon("M5 2.5h10v15H5zM10 9.3a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4zM10 5.6v.1")
     val computer = Icon("M3 4.5h14v9H3zM7.5 16.5h5M10 13.5v3")
+    val save = Icon("M10 3v9.5M6 8.8l4 4 4-4M4 16.5h12")
+    val palette = Icon("M10 3a7 7 0 1 0 0 14c1.3 0 1.7-.9 1.2-1.8-.6-1.1 0-2.2 1.3-2.2H15a2 2 0 0 0 2-2.2C16.6 6 13.7 3 10 3zM6.3 9.5v.1M8.6 6.3v.1M12.4 6.5v.1")
+    val picture = Icon("M3 4.5h14v11H3zM3 13l4-4 3.5 3.5 2-2L17 14.5M13 7.6v.1")
+    val panels = Icon("M3 4h14v5H3zM3 12h6v4H3zM12 12h5v4h-5z")
+    val about = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9.2v4.3M10 6.4v.1")
+    val clock = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6v4.3l3 1.8")
+    val bin = Icon("M4 5.5h12M8 5.5V3.5h4v2M5.5 5.5l.7 11h7.6l.7-11M8.5 8.5v5M11.5 8.5v5")
     val block = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM5.2 5.2l9.6 9.6")
 }
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Songs for your phone</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #06141c; color: #e8f4f1; font: 17px/1.5 system-ui, sans-serif; }
+  main { width: min(620px, 92vw); padding: 40px 0; }
+  h1 { font-size: 34px; margin: 0 0 6px; }
+  p { margin: 0 0 22px; color: #9db8b6; }
+  label { display: block; padding: 56px 20px; border: 2px dashed #35dca2; border-radius: 22px; text-align: center; cursor: pointer; }
+  label.over, label:hover, label:focus-within { background: #35dca21f; }
+  label b { display: block; font-size: 21px; }
+  input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  ul { list-style: none; margin: 22px 0 0; padding: 0; }
+  li { position: relative; display: flex; gap: 16px; padding: 10px 14px; border-radius: 10px; overflow: hidden; }
+  li span:first-of-type { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li i { position: absolute; inset: 0 auto 0 0; background: #35dca229; z-index: -1; }
+  .bad { color: #ff9b8a; }
+</style>
+<main>
+  <h1>Songs for your phone</h1>
+  <p id="about">They go straight to Kelpline on your phone, and nowhere else. Keep its page open until all of them are there.</p>
+  <label id="drop"><b>Drop your songs or folders here</b>or press to choose them<input id="choose" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.ogg,.opus,.oga,.wav"></label>
+  <ul id="list" aria-live="polite"></ul>
+</main>
+<script>
+  const KINDS = /\.(mp3|m4a|aac|flac|ogg|opus|oga|wav)$/i;
+  const drop = document.getElementById('drop'), list = document.getElementById('list'), about = document.getElementById('about');
+  const queue = [];
+  let busy = false, done = 0;
+  const add = file => {
+    if (!KINDS.test(file.name)) return;
+    const row = document.createElement('li'), bar = document.createElement('i'), name = document.createElement('span'), how = document.createElement('span');
+    name.textContent = file.name;
+    how.textContent = 'Waits';
+    row.append(bar, name, how);
+    list.append(row);
+    queue.push({ file, bar, how });
+    next();
+  };
+  const send = ({ file, bar, how }) => new Promise(ready => {
+    const ask = new XMLHttpRequest();
+    ask.open('POST', location.pathname.replace(/\/$/, '') + '/song?name=' + encodeURIComponent(file.name));
+    ask.upload.onprogress = e => { bar.style.width = how.textContent = Math.round(100 * e.loaded / file.size) + '%'; };
+    const over = good => {
+      how.textContent = good ? 'On the phone' : ask.responseText || 'The phone doesn’t answer. Is its page still open?';
+      how.className = good ? '' : 'bad';
+      if (good) { bar.style.width = '100%'; done++; }
+      ready();
+    };
+    ask.onload = () => over(ask.status === 200);
+    ask.onerror = () => over(false);
+    ask.send(file);
+  });
+  const next = async () => {
+    if (busy) return;
+    busy = true;
+    while (queue.length) await send(queue.shift());
+    busy = false;
+    about.textContent = done === 1 ? 'One song is on your phone.' : done + ' songs are on your phone.';
+  };
+  // Folders are looked through as well.
+  const look = entry => {
+    if (entry.isFile) entry.file(add);
+    else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const more = () => reader.readEntries(all => { if (all.length) { all.forEach(look); more(); } });
+      more();
+    }
+  };
+  document.getElementById('choose').onchange = e => { [...e.target.files].forEach(add); e.target.value = ''; };
+  addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+  addEventListener('dragleave', () => drop.classList.remove('over'));
+  addEventListener('drop', e => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    for (const item of [...e.dataTransfer.items]) {
+      const entry = item.webkitGetAsEntry?.();
+      if (entry) look(entry); else { const file = item.getAsFile(); if (file) add(file); }
+    }
+  });
+</script>
+</html>

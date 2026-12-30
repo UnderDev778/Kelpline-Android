@@ -1,6 +1,5 @@
 package kelpline
 
-import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,36 +18,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -58,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -101,57 +90,7 @@ fun Modifier.press(shape: Shape = CircleShape, name: String? = null, held: (() -
         .combinedClickable(touch, null, role = Role.Button, onLongClick = held, onClick = pressed)
 }
 
-/** A see-through panel with a thin line around it. */
-fun Modifier.glass(paint: Paint, corner: Dp = 20.dp, strength: Float = 0.055f) = drawBehind {
-    val round = CornerRadius(corner.toPx() * paint.corners)
-    when (paint.surface) {
-        "solid" -> drawRoundRect(paint.sheet, cornerRadius = round)
-        "bare" -> {}
-        else -> drawRoundRect(paint.wash(strength), cornerRadius = round)
-    }
-    edge(paint, round)
-}
-
-private fun DrawScope.edge(paint: Paint, round: CornerRadius) {
-    val wide = paint.border.dp.toPx()
-    if (wide > 0f) {
-        val half = Offset(wide / 2, wide / 2)
-        val inner = androidx.compose.ui.geometry.Size(size.width - wide, size.height - wide)
-        drawRoundRect(paint.rule, half, inner, round, Stroke(wide))
-    }
-}
-
-/** What is behind frosted panels is drawn into this. */
-fun Modifier.seenThrough(layer: GraphicsLayer) = drawWithContent {
-    layer.record { this@drawWithContent.drawContent() }
-    drawLayer(layer)
-}
-
-/** A panel that blurs what is behind it. Before Android 12 it is just less see-through. */
-fun Modifier.frosted(behind: GraphicsLayer, paint: Paint, corner: Dp, blur: Dp = 26.dp) = composed {
-    val blurred = rememberGraphicsLayer()
-    var at by remember { mutableStateOf(Offset.Zero) }
-    val canBlur = Build.VERSION.SDK_INT >= 31 && paint.surface == "glass"
-    // Only the panel is cut round. What lies on it may reach over its edge.
-    onGloballyPositioned { at = it.positionInRoot() }
-        .drawBehind {
-            val round = CornerRadius(corner.toPx() * paint.corners)
-            if (canBlur) {
-                val soft = blur.toPx()
-                blurred.renderEffect = BlurEffect(soft, soft, TileMode.Clamp)
-                blurred.setRoundRectOutline(cornerRadius = round.x)
-                blurred.clip = true
-                blurred.record(size = IntSize(size.width.toInt(), size.height.toInt())) {
-                    translate(-at.x, -at.y) { drawLayer(behind) }
-                }
-                drawLayer(blurred)
-            }
-            drawRoundRect(paint.sheet.copy(alpha = if (canBlur) 0.5f else 0.96f), cornerRadius = round)
-            edge(paint, round)
-        }
-}
-
-/** The dark ground with soft light in the song's colours. */
+/** The dark ground with soft light in the song's colours, and what the look has on top of it. */
 fun Modifier.lights(paint: Paint) = drawBehind {
     drawRect(paint.ground)
     val turn = paint.drift * 6.2831855f
@@ -171,11 +110,19 @@ fun Modifier.lights(paint: Paint) = drawBehind {
     light(1, 1.0f, 0.24f, 0.42f)
     light(2, 0.05f, 0.72f, 0.42f)
     light(3, 0.95f, 1.0f, 0.5f)
+    backdrop(paint)
 }
 
 @Composable
 fun Title(text: String, modifier: Modifier = Modifier, size: Int = 21) =
-    Words(text, modifier.padding(horizontal = 18.dp, vertical = 10.dp).semantics { heading() }, size, 700)
+    Words(text, modifier.padding(horizontal = 18.dp, vertical = 10.dp).semantics { heading() }, (size * LocalPaint.current.titles).toInt(), 700, 2)
+
+/** The title of a page that one goes back from. */
+@Composable
+fun Back(name: String) = Row(verticalAlignment = Alignment.CenterVertically) {
+    IconButton(Icons.back, "Back", Modifier.padding(start = 8.dp)) { App.it.back() }
+    Title(name, Modifier.weight(1f), 26)
+}
 
 @Composable
 fun IconButton(
@@ -183,7 +130,7 @@ fun IconButton(
     on: Boolean = false, color: (() -> Color)? = null, pressed: () -> Unit,
 ) {
     val paint = LocalPaint.current
-    Box(modifier.size(side).press(CircleShape, name, pressed = pressed), Alignment.Center) {
+    Box(modifier.size(side).press(CircleShape, name, pressed = pressed).then(if (on) Modifier.semantics { stateDescription = "On" } else Modifier), Alignment.Center) {
         if (on) Box(Modifier.size(side - 6.dp).drawBehind { drawCircle(paint.accent.copy(alpha = 0.16f)) })
         Glyph(icon, side = glyph) { color?.invoke() ?: if (on) paint.accent else paint.text }
         if (on) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(4.dp).drawBehind { drawCircle(paint.accent) })
@@ -218,11 +165,13 @@ fun SongRow(song: Song, modifier: Modifier = Modifier, list: String? = null, num
             .press(shape, held = { app.menu = song to list }) {
                 if (app.player.canPlay(song)) pressed()
                 else app.said = if (app.account == null) CONNECT else "Spotify doesn't have this song."
-            }.padding(horizontal = 10.dp, vertical = if (paint.slim) 5.dp else 8.dp),
+            }.drawBehind {
+                if (paint.lines) drawRect(paint.rule, Offset(10.dp.toPx(), size.height - 1.dp.toPx()), Size(size.width - 20.dp.toPx(), 1.dp.toPx()))
+            }.padding(horizontal = 10.dp, vertical = if (paint.slim) 5.dp else if (paint.roomy) 12.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (number != null) Words("$number", Modifier.width(30.dp), 14, color = { paint.muted })
-        else Cover(song.small, paint.round(9), Modifier.size(if (paint.slim) 40.dp else 48.dp), Covers.SMALL)
+        else Cover(song.small, paint.round(9), Modifier.size(if (paint.slim) 40.dp else if (paint.roomy) 58.dp else 48.dp), Covers.SMALL)
         Column(Modifier.weight(1f).padding(start = if (number != null) 0.dp else 12.dp)) {
             val faint = if (app.player.canPlay(song)) 1f else 0.45f
             Row(verticalAlignment = Alignment.CenterVertically) {

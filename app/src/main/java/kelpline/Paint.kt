@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontFamily
@@ -37,8 +38,14 @@ class Paint(first: Colours) {
     var to by mutableStateOf(first)
         private set
     private val part = Animatable(1f)
+    /** For how many seconds the light has moved. */
+    var time by mutableFloatStateOf(0f)
     /** Where the lights are on their way, in turns. */
-    var drift by mutableFloatStateOf(0f)
+    val drift get() = time / 48f % 1f
+    /** The same for a record or a tape, which only turn while music plays. */
+    var turned by mutableFloatStateOf(0f)
+    /** How the phone is held, as far as glass shines differently for it. */
+    var tilt by mutableStateOf(Offset(0f, 0f))
 
     private fun at(i: Int): Color = part.value.let { if (it >= 1f) to[i] else lerp(from[i], to[i], it) }
 
@@ -63,6 +70,25 @@ class Paint(first: Colours) {
     val font: FontFamily get() = fontOf(look.optString("font"))
     val titleFont: FontFamily get() = fontOf(look.optString("title_font"))
     val slim: Boolean get() = look.optString("rows") == "compact" || look.optString("rows") == "slim"
+    val roomy: Boolean get() = look.optString("rows") == "roomy"
+    /** Whether thin lines separate the songs. */
+    val lines: Boolean get() = look.optBoolean("row_lines")
+    /** Whether panels throw a shadow with sharp edges. */
+    val hard: Boolean get() = look.optString("shadow") == "hard"
+    /** How large titles are, where 1 is the usual size. */
+    val titles: Float get() = when (look.optString("titles")) { "large" -> 1.28f; "small" -> 0.86f; else -> 1f }
+    /** What is drawn behind the panels, on top of the light. */
+    val backdrop: String get() = look.optString("backdrop", "light")
+    /** How the cover is shown on the song's page. It always stays whole. */
+    val stand: String get() = look.optString("stand", "plain")
+    /** How the place in the song is shown. */
+    val line: String get() = look.optString("line", "bar")
+    val big: Boolean get() = look.optBoolean("big_card")
+    /** Where the song that plays is: above the pages at the bottom, beside them, or on top. */
+    val player: String get() = look.optString("player", "docked")
+    /** Whether the light and what is drawn on it move at all. */
+    val moves: Boolean get() = look.optString("movement", "full") == "full"
+    val alwaysMoves: Boolean get() = look.optBoolean("always_drift")
 
     suspend fun go(new: Colours) {
         if (part.value < 1f) part.snapTo(1f)
