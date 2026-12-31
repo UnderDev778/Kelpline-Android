@@ -78,6 +78,76 @@ fn base() -> String {
     LRCLIB.to_owned()
 }
 
+/// The words that came with a song of the user's own: with times, as in `.lrc` files, or
+/// without. Some have a time before each word as well, like `<00:12.30>word`.
+pub fn from_text(text: &str) -> Option<Lyrics> {
+    let mut lines = read(text);
+    if lines.iter().any(|line| !line.text.is_empty()) {
+        let next: Vec<u64> = lines.iter().skip(1).map(|line| line.at_ms).collect();
+        for (i, line) in lines.iter_mut().enumerate() {
+            split_words(line, next.get(i).copied());
+        }
+        lines.sort_by_key(|line| line.at_ms);
+        guess_words(&mut lines);
+        return Some(Lyrics::Timed(lines));
+    }
+    let lines: Vec<String> = text.lines().map(|line| line.trim().to_owned()).collect();
+    let any = lines.iter().any(|line| !line.is_empty());
+    any.then_some(Lyrics::Plain(lines))
+}
+
+/// Takes the times of the words out of a line that has some.
+fn split_words(line: &mut Line, next: Option<u64>) {
+    if !line.text.contains('<') {
+        return;
+    }
+    let (mut text, mut words) = (String::new(), Vec::<Word>::new());
+    for (i, part) in line.text.split('<').enumerate() {
+        let timed = part.split_once('>');
+        let timed = timed.and_then(|(time, rest)| Some((time_of(time)?, rest)));
+        let Some((from_ms, rest)) = timed else {
+            // A sign that is only a part of the words.
+            if i > 0 {
+                text.push('<');
+            }
+            text.push_str(part);
+            continue;
+        };
+        if let Some(before) = words.last_mut() {
+            (before.at.end, before.to_ms) = (text.len(), from_ms.max(before.from_ms));
+        }
+        words.push(Word {
+            at: text.len()..text.len(),
+            from_ms,
+            to_ms: from_ms,
+        });
+        text.push_str(rest);
+    }
+    let whole = text.trim_end().len();
+    text.truncate(whole);
+    if let Some(last) = words.last_mut() {
+        last.at.end = whole;
+        last.to_ms = next
+            .unwrap_or(last.from_ms + 600)
+            .clamp(last.from_ms, last.from_ms + LONGEST);
+    }
+    // The time after the last word only says when that ends.
+    words.retain(|word| word.at.start < whole);
+    if let Some(first) = words.first_mut() {
+        first.at.start = 0;
+        // A chorus that is written once with several times has the words of the first one.
+        if first.from_ms.abs_diff(line.at_ms) > APART {
+            words.clear();
+        } else {
+            line.at_ms = line.at_ms.min(first.from_ms);
+        }
+    }
+    if let Some(last) = words.last_mut() {
+        last.at.end = whole;
+    }
+    (line.text, line.words) = (text, words);
+}
+
 /// `Ok(None)` when nobody has written them down.
 pub fn find(
     artist: &str,
@@ -429,7 +499,9 @@ fn guess_words(lines: &mut [Line]) {
         .iter()
         .zip(&ends)
         .filter(|(line, _)| letters(line) >= 8.0)
-        .filter_map(|(line, end)| Some((end.as_ref()? - line.at_ms) as f64 / letters(line)))
+        .filter_map(|(line, end)| {
+            Some(end.as_ref()?.saturating_sub(line.at_ms) as f64 / letters(line))
+        })
         .collect();
     paces.sort_by(f64::total_cmp);
     // Without a pause in them, most lines are as fast as the faster ones.
@@ -438,7 +510,7 @@ fn guess_words(lines: &mut [Line]) {
         if line.text.is_empty() || !line.words.is_empty() {
             continue;
         }
-        let room = end.map_or(LONGEST, |end| end - line.at_ms) as f64;
+        let room = end.map_or(LONGEST, |end| end.saturating_sub(line.at_ms)) as f64;
         let likely = letters(line) * pace * 1.05;
         let sung = likely.min(room * 0.96).clamp(200.0, LONGEST as f64);
         let mut words = Vec::new();
@@ -468,6 +540,57 @@ fn guess_words(lines: &mut [Line]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_of_a_file_are_read_with_and_without_times() {
+        let Some(Lyrics::Timed(lines)) = from_text(
+            "[ar:Someone]\n[00:01.00]One two\n[00:03.00]\n[00:04.00]<00:04.00>Three <00:04.50>four<00:05.20>\n",
+        ) else {
+            panic!("no times")
+        };
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            (lines[0].text.as_str(), lines[0].words.len()),
+            ("One two", 2)
+        );
+        assert_eq!(lines[1].text, "");
+        let last = &lines[2];
+        assert_eq!(last.text, "Three four");
+        let words: Vec<_> = last
+            .words
+            .iter()
+            .map(|w| (&last.text[w.at.clone()], w.from_ms, w.to_ms))
+            .collect();
+        assert_eq!(words, [("Three ", 4000, 4500), ("four", 4500, 5200)]);
+        assert_eq!(
+            from_text("I <3 you\n\nYes"),
+            Some(Lyrics::Plain(vec![
+                "I <3 you".into(),
+                String::new(),
+                "Yes".into()
+            ]))
+        );
+        let Some(Lyrics::Timed(lines)) = from_text("[00:01.00]I <3 you") else {
+            panic!("no times")
+        };
+        assert_eq!(lines[0].text, "I <3 you");
+        assert_eq!(from_text(" \n "), None);
+        // Times that don't fit together, and a chorus that is sung twice.
+        let odd = "[00:10.00]<00:12.00>Late <00:11.00>words\n[00:11.00]Next\n[00:20.00][01:00.00]<00:20.00>Again";
+        let Some(Lyrics::Timed(lines)) = from_text(odd) else {
+            panic!("no times")
+        };
+        assert_eq!(
+            lines.iter().map(|l| l.at_ms).collect::<Vec<_>>(),
+            [10_000, 11_000, 20_000, 60_000]
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.words.first().is_none_or(|w| w.from_ms >= l.at_ms))
+        );
+        assert_eq!(lines[3].text, "Again");
+    }
 
     #[test]
     fn times_and_words_are_read() {

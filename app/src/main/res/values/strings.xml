@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android wants as a resource. All other words are where they are shown. -->
+<resources>
+    <string name="widget">The song that plays, with its buttons</string>
+</resources>

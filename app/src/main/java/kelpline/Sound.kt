@@ -95,9 +95,24 @@ class Sound(private val scope: CoroutineScope, private val store: (JSONObject) -
 
     fun louder(to: Int) { volume = to.coerceIn(100, MOST); changed() }
 
-    private fun changed() {
+    /** All of it, to be kept. */
+    fun whole(): JSONObject {
         val own = kept.map { (name, bands) -> JSONObject().put("name", name).put("bands", JSONArray(bands)) }
-        store(JSONObject().put("equaliser", on).put("bands", JSONArray(bands)).put("volume", volume).put("kept", JSONArray(own)))
+        return JSONObject().put("equaliser", on).put("bands", JSONArray(bands)).put("volume", volume).put("kept", JSONArray(own))
+    }
+
+    /** Takes over what was kept elsewhere. */
+    fun take(all: JSONObject) {
+        all.optJSONArray("bands")?.let(::bandsOf)?.takeIf { it.size == PITCHES.size }?.let { own -> bands = own.map { it.coerceIn(-12, 12) } }
+        on = all.optBoolean("equaliser", on)
+        volume = all.optInt("volume", volume).coerceIn(100, MOST)
+        val own = all.optJSONArray("kept").things().map { it.getString("name") to bandsOf(it.getJSONArray("bands")) }.filter { it.second.size == PITCHES.size }
+        kept = kept.filter { (name, _) -> own.none { it.first == name } } + own
+        changed()
+    }
+
+    private fun changed() {
+        store(whole())
         apply()
     }
 

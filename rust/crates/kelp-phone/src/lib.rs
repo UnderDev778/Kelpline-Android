@@ -27,6 +27,7 @@ use kelp_spotify::{
     soloist::protocol::{Command, Entity, PlaybackState, Status},
     source::Source,
 };
+use kelp_update::Shop;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -85,6 +86,9 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 static DOOR: Mutex<Option<Door>> = Mutex::new(None);
 /// The free song that is on its way.
 static WAY: LazyLock<Way> = LazyLock::new(Way::default);
+/// The newer version of Kelpline that was found, and how far it has come.
+static NEW: Mutex<Option<kelp_update::Release>> = Mutex::new(None);
+static NEW_WAY: LazyLock<kelp_update::Way> = LazyLock::new(kelp_update::Way::default);
 
 /// The colours of the cover that was looked at last.
 static TONES: Mutex<Option<Tones>> = Mutex::new(None);
@@ -152,6 +156,7 @@ fn answer(what: &str, with: &With) -> Answer {
         }
         "free" | "free_songs" | "fetch" | "fetching" | "fetch_stop" => return given(what, with),
         "door" | "door_news" | "door_shut" => return door(what, with),
+        "update" | "update_fetch" | "update_way" | "update_stop" => return update(what, with),
         _ => {}
     }
     let account = lock(&ACCOUNT).clone();
@@ -168,7 +173,9 @@ fn answer(what: &str, with: &With) -> Answer {
     });
     // Suggestions grow from what was heard on this phone, with an account as well, and what
     // is kept without Spotify's help is kept here.
-    let own = ["picks", "kept", "heard", "keep", "keeps", "drop"];
+    let own = [
+        "picks", "kept", "heard", "keep", "keeps", "drop", "library", "take_in",
+    ];
     if account.is_some() && own.contains(&what) {
         return catalogue(open, what, with);
     }
@@ -235,6 +242,43 @@ fn archive() -> Archive {
         return own;
     }
     Archive::default()
+}
+
+/// Newer versions of Kelpline for Android.
+fn update(what: &str, with: &With) -> Answer {
+    let shop = || {
+        #[cfg(feature = "screen-check")]
+        if let Some(own) = std::env::var("KELPLINE_CHECK_UPDATE")
+            .ok()
+            .and_then(|site| Shop::pretend(&site))
+        {
+            return own;
+        }
+        Shop::of("UnderDev778/Kelpline-Android")
+    };
+    match what {
+        // What is newer than the version that asks, or nothing.
+        "update" => {
+            let new = shop().newer(with.text("version"), ".apk")?;
+            let told = new.as_ref().map(|new| {
+                json!({ "version": new.version, "notes": new.notes, "page": new.page, "size": new.size })
+            });
+            *lock(&NEW) = new;
+            Ok(told.unwrap_or_default())
+        }
+        // It comes back once the file is there and right, with where it is.
+        "update_fetch" => {
+            let new = lock(&NEW).clone().ok_or("There is nothing newer.")?;
+            let folder = PathBuf::from(with.text("folder"));
+            let file = shop().fetch(&new, &folder, &NEW_WAY)?;
+            Ok(file.to_string_lossy().into())
+        }
+        "update_way" => Ok(NEW_WAY.done.load(Ordering::Relaxed).into()),
+        _ => {
+            NEW_WAY.stop.store(true, Ordering::Relaxed);
+            Ok(Value::Null)
+        }
+    }
 }
 
 /// The page through which songs come from the PC.
@@ -408,6 +452,21 @@ fn catalogue(source: &Source, what: &str, with: &With) -> Answer {
             let open = source.open().ok_or("Spotify's history is used instead.")?;
             let picks = open.new_picks(with.text("country"), |_| {});
             picks.map(|p| json!(p)).map_err(said)
+        }
+        // The whole library, for a file that the user keeps, and such a file coming back.
+        "library" => Ok(source.open().ok_or("There is no library.")?.library()),
+        "take_in" => {
+            let open = source.open().ok_or("There is no library.")?;
+            let files: Vec<String> = with.whole("files").unwrap_or_default();
+            // Files have other addresses on every device.
+            let fits = |uri: &str| {
+                !uri.starts_with("file:")
+                    && (!uri.starts_with("content:") || files.iter().any(|f| f == uri))
+            };
+            let (songs, lists) = open
+                .take_in(with.0["library"].clone(), fits)
+                .map_err(said)?;
+            Ok(json!({ "songs": songs, "lists": lists }))
         }
         "search" => source.search(with.text("text")).map(results).map_err(said),
         "search_more" => {

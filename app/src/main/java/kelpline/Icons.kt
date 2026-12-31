@@ -5,13 +5,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -54,6 +55,8 @@ object Icons {
     val person = Icon("M10 3.5a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM4 16.5c.6-3 3-4.4 6-4.4s5.4 1.4 6 4.4")
     val disc = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 8.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z")
     val link = Icon("M8.5 11.5l3-3M9 6l1.8-1.8a3.5 3.5 0 0 1 5 5L14 11M11 14l-1.8 1.8a3.5 3.5 0 0 1-5-5L6 9")
+    val note = Icon("M8 15.2V5l7-1.5v10.2M8 15.2a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM15 13.7a2 2 0 1 1-4 0 2 2 0 0 1 4 0z")
+    val grip = Icon("M4.5 7.5h11M4.5 12.5h11")
     val enqueue = Icon("M4 5.5h12M4 10h6M4 14.5h5M14 9.5v7M10.5 13h7")
     val star = Icon("M10 3.2l2 4.4 4.8.5-3.6 3.2 1 4.7L10 13.6 5.8 16l1-4.7L3.2 8.1 8 7.6z")
     val leave = Icon("M8.5 4H4v12h4.5M8.5 10H16M13 7l3 3-3 3")
@@ -77,12 +80,13 @@ object Icons {
 @Composable
 fun Glyph(icon: Icon, modifier: Modifier = Modifier, side: Dp = 22.dp, color: () -> Color) {
     Spacer(
-        modifier.size(side).drawBehind {
-            scale(size.width / 20f, Offset.Zero) {
-                val line = Stroke(icon.width, cap = if (icon.round) StrokeCap.Round else StrokeCap.Square)
-                if (icon.filled) drawPath(icon.path, color(), style = Fill)
-                drawPath(icon.path, color(), style = line)
-            }
-        }
+        modifier.size(side).drawBehind { glyph(icon, color()) }
     )
+}
+
+/** Draws it as large as there is room. */
+fun DrawScope.glyph(icon: Icon, color: Color) = scale(size.width / 20f, Offset.Zero) {
+    val line = Stroke(icon.width, cap = if (icon.round) StrokeCap.Round else StrokeCap.Square)
+    if (icon.filled) drawPath(icon.path, color, style = Fill)
+    drawPath(icon.path, color, style = line)
 }

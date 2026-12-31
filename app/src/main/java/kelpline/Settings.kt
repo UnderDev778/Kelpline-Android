@@ -61,7 +61,8 @@ enum class Part(val word: String, val about: String, val icon: Icon) {
     Kept("Your looks", "Keep them, and share them with your PC", Icons.heart),
     Playing("Playing", "Explicit songs, a timer, and what never plays", Icons.play),
     Words("Lyrics", "When the words light up", Icons.lyrics),
-    About("About Kelpline", "Version, privacy and where things come from", Icons.about),
+    Everything("Save everything", "Lists, looks and settings in one file", Icons.save),
+    About("About and updates", "New versions, privacy and where things come from", Icons.about),
 }
 
 /** Something that can be looked for in the settings, with other words for it. */
@@ -99,11 +100,12 @@ private val FINDER: List<Find> = buildList {
     )
     on(Part.Kept, "Your looks" to "save keep share copy paste export import")
     on(
-        Part.Playing, "Explicit songs" to "skip clean swearing", "Stop the music later" to "sleep timer night alarm",
+        Part.Playing, "Every song as loud as the others" to "replaygain normalise volume loudness level quiet", "Explicit songs" to "skip clean swearing", "Stop the music later" to "sleep timer night alarm",
         "Never played" to "block hide ban artist song",
     )
     on(Part.Words, "Earlier or later words" to "delay offset sync timing karaoke")
-    on(Part.About, "About Kelpline" to "version privacy licence open source data")
+    on(Part.Everything, "Save everything to a file" to "backup export copy new phone pc", "Bring it back from a file" to "restore import backup")
+    on(Part.About, "Updates" to "new version download install upgrade ota", "About Kelpline" to "version privacy licence open source data")
 }
 
 /** The front page of the settings. Everything that can be set is one page further, or two. */
@@ -153,7 +155,12 @@ fun LookPage() {
                 Go(Icons.enqueue, "Playlist from a list", "Copied from anywhere") { app.go(Place.Paste) }
             }
         }
-        item { Group(null) { Go(Part.About) } }
+        item {
+            Group("Kelpline") {
+                Go(Part.Everything)
+                Go(Part.About, app.updates.new?.let { "Version ${it.number} is here" } ?: Part.About.about)
+            }
+        }
     }
 }
 
@@ -226,7 +233,11 @@ fun OptionsPage(part: Part) {
             Part.Kept -> item { KeptPart() }
             Part.Playing -> item { PlayingPart() }
             Part.Words -> item { WordsPart() }
-            Part.About -> item { AboutPart() }
+            Part.Everything -> item { BackupPart() }
+            Part.About -> {
+                item { UpdatesPart() }
+                item { AboutPart() }
+            }
         }
     }
 }
@@ -318,6 +329,7 @@ private fun PlayingPart() {
     val app = App.it
     val paint = LocalPaint.current
     Column {
+        Card { Switch("Every song as loud as the others", app.even, "For your own files that say how loud they are, as many do. Loud ones are turned down.") { app.even(it) } }
         Card { Switch("Skip explicit songs", app.skipExplicit, "Songs that you press yourself always play.") { app.skipExplicit(it) } }
         Card {
             val times = listOf("Off" to 0, "15 minutes" to 15, "30 minutes" to 30, "45 minutes" to 45, "An hour" to 60, "After this song" to -1)
@@ -351,10 +363,9 @@ private fun WordsPart() {
 private fun AboutPart() {
     val app = App.it
     val paint = LocalPaint.current
-    val version = remember { runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull().orEmpty() }
     Card {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp)) {
-            Words("Kelpline $version for Android", size = 18, weight = 700)
+            Words("Kelpline ${app.updates.number} for Android", size = 18, weight = 700)
             Words("Open source, and nothing is collected about you.", size = 15, lines = 3)
             Words("Your account and your playlists come from Spotify. The words of songs come from LRCLIB. Search and suggestions without an account come from the open catalogues of Apple and ListenBrainz, and free music from the Internet Archive.", size = 14, lines = 8, color = { paint.muted })
             Words("Kelpline is not made or approved by Spotify.", size = 14, lines = 2, color = { paint.muted })

@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import java.io.ByteArrayOutputStream
@@ -130,9 +131,12 @@ fun Cover(address: String?, shape: Shape, modifier: Modifier = Modifier, side: I
     val paint = LocalPaint.current
     var picture by remember(address, side) { mutableStateOf(Covers.ready(address, side)) }
     val seen = remember(address, side) { Animatable(if (picture == null) 0f else 1f) }
+    // Many files have no cover. A note says that nothing more will come.
+    var none by remember(address, side) { mutableStateOf(address == null) }
     LaunchedEffect(address, side) {
         if (address != null && picture == null) {
             picture = Covers.load(address, side)
+            none = picture == null
             seen.animateTo(1f, tween(260))
         }
     }
@@ -140,6 +144,7 @@ fun Cover(address: String?, shape: Shape, modifier: Modifier = Modifier, side: I
         modifier.clip(shape).drawBehind {
             val whole = picture
             if (whole == null || seen.value < 1f) drawRect(paint.raised)
+            if (none) inset(size.width * 0.31f, size.height * 0.31f) { glyph(Icons.note, paint.muted.copy(alpha = 0.55f)) }
             if (whole != null) {
                 // The middle of pictures that aren't square.
                 val part = minOf(whole.width, whole.height)

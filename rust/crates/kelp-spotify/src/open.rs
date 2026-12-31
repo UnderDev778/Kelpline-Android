@@ -675,6 +675,25 @@ impl Open {
     }
 
     /// Notes that this song was played.
+    /// The whole library, for a file that the user keeps.
+    pub fn library(&self) -> serde_json::Value {
+        lock(&self.shelf).to_value()
+    }
+
+    /// Takes in a library from such a file, beside what is here. Returns how many liked songs
+    /// and lists are new.
+    pub fn take_in(
+        &self,
+        library: serde_json::Value,
+        fits: impl Fn(&str) -> bool,
+    ) -> Result<(usize, usize), ApiError> {
+        let other: Shelf = serde_json::from_value(library)
+            .map_err(|_| ApiError::Session("This file has no library of Kelpline's.".to_owned()))?;
+        let mut came = (0, 0);
+        self.change(|shelf| came = shelf.take_in(other, fits))?;
+        Ok(came)
+    }
+
     pub fn heard(&self, song: Track) -> Result<(), ApiError> {
         self.change(|shelf| shelf.hear(song, shelf::now()))
     }

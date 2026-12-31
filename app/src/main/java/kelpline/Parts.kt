@@ -1,6 +1,7 @@
 package kelpline
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -58,20 +59,20 @@ val Sofia = FontFamily(
     }
 )
 
-/** Text whose colour is asked for while drawing. */
+/** Text whose colour is asked for while drawing. One that `glides` passes by if it is too long, instead of being cut off. */
 @Composable
 fun Words(
     text: String, modifier: Modifier = Modifier, size: Int = 15, weight: Int = 400, lines: Int = 1,
-    align: TextAlign = TextAlign.Start, color: (() -> Color)? = null,
+    align: TextAlign = TextAlign.Start, glides: Boolean = false, color: (() -> Color)? = null,
 ) {
     val paint = LocalPaint.current
     BasicText(
-        text, modifier,
+        text, if (glides && paint.moves) modifier.basicMarquee(iterations = 3, repeatDelayMillis = 2500, initialDelayMillis = 2500) else modifier,
         style = TextStyle(
             fontFamily = if (size >= 20) paint.titleFont else paint.font, fontSize = size.sp, fontWeight = FontWeight(weight),
             lineHeight = (size * 1.3f).sp, textAlign = align,
         ),
-        overflow = TextOverflow.Ellipsis, maxLines = lines,
+        overflow = if (glides && paint.moves) TextOverflow.Clip else TextOverflow.Ellipsis, maxLines = lines,
         color = ColorProducer { color?.invoke() ?: paint.text },
     )
 }
@@ -164,7 +165,7 @@ fun SongRow(song: Song, modifier: Modifier = Modifier, list: String? = null, num
         modifier.fillMaxWidth().padding(horizontal = 8.dp)
             .press(shape, held = { app.menu = song to list }) {
                 if (app.player.canPlay(song)) pressed()
-                else app.said = if (app.account == null) CONNECT else "Spotify doesn't have this song."
+                else app.tell(if (app.account == null) CONNECT else "Spotify doesn't have this song.")
             }.drawBehind {
                 if (paint.lines) drawRect(paint.rule, Offset(10.dp.toPx(), size.height - 1.dp.toPx()), Size(size.width - 20.dp.toPx(), 1.dp.toPx()))
             }.padding(horizontal = 10.dp, vertical = if (paint.slim) 5.dp else if (paint.roomy) 12.dp else 8.dp),

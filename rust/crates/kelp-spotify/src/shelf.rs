@@ -85,6 +85,50 @@ impl Shelf {
         fs::rename(&new, &self.file).map_err(|e| problem(&e))
     }
 
+    /// All of it, for a file that the user keeps.
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+
+    /// Takes in what a Kelpline has kept in a file, here or on another device. What is here
+    /// already stays as it is. `fits` tells whether a song can be played here. Returns how
+    /// many liked songs and how many lists are new.
+    pub fn take_in(&mut self, other: Self, fits: impl Fn(&str) -> bool) -> (usize, usize) {
+        let new = |here: &[Track], songs: Vec<Track>| -> Vec<Track> {
+            let known: HashSet<_> = here.iter().map(|s| s.uri.clone()).collect();
+            let fit = songs.into_iter().filter(|s| fits(&s.uri));
+            fit.filter(|s| !known.contains(&s.uri)).collect()
+        };
+        let liked = new(&self.liked, other.liked);
+        let mut came = (liked.len(), 0);
+        self.liked.extend(liked);
+        for list in other.lists {
+            if let Some(own) = self.lists.iter_mut().find(|l| l.card.uri == list.card.uri) {
+                let songs = new(&own.songs, list.songs);
+                own.songs.extend(songs);
+                continue;
+            }
+            came.1 += 1;
+            let songs = list.songs.into_iter().filter(|s| fits(&s.uri)).collect();
+            self.lists.push(List { songs, ..list });
+        }
+        for heard in other.heard.into_iter().filter(|h| fits(&h.song.uri)) {
+            match self.heard.iter_mut().find(|h| h.song.uri == heard.song.uri) {
+                Some(own) => {
+                    own.times.extend(heard.times);
+                    own.times.sort_unstable_by(|a, b| b.cmp(a));
+                    own.times.dedup();
+                    own.times.truncate(MOST_TIMES);
+                }
+                None => self.heard.push(heard),
+            }
+        }
+        let last = |h: &Heard| std::cmp::Reverse(h.times.first().copied());
+        self.heard.sort_by_key(last);
+        self.heard.truncate(MOST_HEARD);
+        came
+    }
+
     pub fn like(&mut self, song: Track, liked: bool) {
         self.liked.retain(|s| s.uri != song.uri);
         if liked {
@@ -310,6 +354,38 @@ mod tests {
         let aside = file.with_extension("damaged.json");
         assert_eq!(fs::read_to_string(&aside).unwrap(), "{ damaged");
         fs::remove_file(aside).unwrap();
+    }
+
+    #[test]
+    fn what_was_kept_in_a_file_comes_back_beside_what_is_here() {
+        let mut old = Shelf::default();
+        old.like(song("a", "One"), true);
+        old.like(song("b", "One"), true);
+        let list = old.create("Mine");
+        let mut file = song("c", "Two");
+        file.uri = "content://media/7".into();
+        old.add(&list.uri, vec![song("a", "One"), file]);
+        old.hear(song("a", "One"), 5);
+        let kept = || serde_json::from_value::<Shelf>(old.to_value()).unwrap();
+        let fits = |uri: &str| !uri.starts_with("content:");
+
+        let mut new = Shelf::default();
+        new.like(song("b", "One"), true);
+        new.hear(song("b", "One"), 9);
+        new.hear(song("a", "One"), 7);
+        assert_eq!(new.take_in(kept(), fits), (1, 1));
+        let names = |songs: &[Track]| songs.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&new.liked), ["b", "a"]);
+        assert_eq!(names(&new.songs_in(&list.uri).unwrap()), ["a"]);
+        assert_eq!(names(&new.recent(9)), ["b", "a"]);
+        assert_eq!(new.heard[1].times, [7, 5]);
+        // The same file once more changes nothing.
+        assert_eq!(new.take_in(kept(), fits), (0, 0));
+        assert_eq!((new.liked.len(), new.heard[1].times.len()), (2, 2));
+        // Songs that were taken out here since come back into their list, and no others.
+        new.take_out(&list.uri, "spotify:track:a");
+        assert_eq!(new.take_in(kept(), |_| true), (0, 0));
+        assert_eq!(new.songs_in(&list.uri).unwrap().len(), 2);
     }
 
     #[test]

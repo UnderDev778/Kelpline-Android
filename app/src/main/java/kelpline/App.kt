@@ -13,6 +13,8 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.system.Os
 import android.telephony.TelephonyManager
@@ -23,10 +25,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -110,6 +114,8 @@ class App : Application() {
         private set
     lateinit var sound: Sound
         private set
+    lateinit var updates: Updates
+        private set
     val downloads = Downloads(scope)
     private lateinit var kept: SharedPreferences
 
@@ -130,6 +136,10 @@ class App : Application() {
     /** The song whose menu is open, and the playlist it was opened in. */
     var menu by mutableStateOf<Pair<Song, String?>?>(null)
     var said by mutableStateOf<String?>(null)
+    /** What can be done about what is said, for as long as that is shown. */
+    var deed by mutableStateOf<Deed?>(null)
+
+    class Deed(val words: String, val name: String, val run: () -> Unit)
     var welcomed by mutableStateOf(false)
         private set
     /** What the user changed in the ready-made look. */
@@ -166,13 +176,32 @@ class App : Application() {
         private set
     var wordsEarly by mutableIntStateOf(0)
         private set
+    /** Whether files that say how loud they are play as loud as each other. */
+    var even by mutableStateOf(true)
+        private set
 
     /** Goes up whenever something to hear with is plugged in or taken away. */
     private var outputs by mutableIntStateOf(0)
 
+    /** Whether the user looks at Kelpline just now. */
+    var seen = false
+
+    /** Compose only passes on what has changed while a window is open. The widget and headsets need it without one as well. */
+    private fun passOnChanges() {
+        val main = Handler(Looper.getMainLooper())
+        val asked = AtomicBoolean()
+        Snapshot.registerGlobalWriteObserver {
+            if (asked.compareAndSet(false, true)) main.post {
+                asked.set(false)
+                Snapshot.sendApplyNotifications()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         it = this
+        passOnChanges()
         ContextCompat.registerReceiver(this, object : BroadcastReceiver() {
             override fun onReceive(context: Context, news: Intent) = player.unplugged()
         }, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -188,6 +217,8 @@ class App : Application() {
         welcomed = kept.getBoolean("welcomed", false)
         wordsEarly = kept.getInt("words_early", 0)
         skipExplicit = kept.getBoolean("skip_explicit", false)
+        even = kept.getBoolean("even", true)
+        searched = JSONArray(kept.getString("searched", null) ?: "[]").let { all -> List(all.length()) { all.getString(it) } }
         never = JSONObject(kept.getString("never", null) ?: "{}").let { all -> all.keys().asSequence().associateWith(all::getString) }
         val safe = Safe(this)
         Core.safe = safe
@@ -197,6 +228,8 @@ class App : Application() {
         player = Player(this, scope)
         sound = Sound(scope, { kept.edit().putString("sound", it.toString()).apply() }, JSONObject(kept.getString("sound", null) ?: "{}"))
         savedLooks = JSONArray(kept.getString("saved_looks", null) ?: "[]").things().map { it.getString("name") to it.getJSONObject("look") }
+        updates = Updates(this, kept)
+        player.begin(kept)
         follow()
         restore()
         scope.launch { sound.begin() }
@@ -248,6 +281,7 @@ class App : Application() {
                 loved = song != null && runCatching { Core.call("is_liked", "uri" to song.uri) as Boolean }.getOrDefault(false)
             }
         }
+        scope.launch { snapshotFlow { Triple(player.song, player.playing, colours) }.collectLatest { Widget.show(this@App) } }
         scope.launch {
             snapshotFlow { player.song?.takeIf { player.playing } }
                 .collectLatest { song -> if (song != null) player.noteHeard(song) }
@@ -619,6 +653,57 @@ class App : Application() {
     fun time(ms: Int) {
         wordsEarly = ms.coerceIn(-3000, 3000)
         kept.edit().putInt("words_early", wordsEarly).apply()
+    }
+
+    /** What was looked for lately, the last one first. */
+    var searched by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    fun searched(text: String) {
+        val now = text.trim()
+        if (now.length < 2) return
+        // While somebody types, each step is the beginning of the next one.
+        keepSearched(listOf(now) + searched.filterNot { now.startsWith(it, ignoreCase = true) || it.equals(now, ignoreCase = true) })
+    }
+
+    fun forgetSearched(text: String? = null) = keepSearched(if (text == null) emptyList() else searched - text)
+
+    private fun keepSearched(all: List<String>) {
+        searched = all.take(8)
+        kept.edit().putString("searched", JSONArray(searched).toString()).apply()
+    }
+
+    fun even(to: Boolean) {
+        even = to
+        kept.edit().putBoolean("even", to).apply()
+        MusicService.even()
+    }
+
+    /** Says something with a button beside it. */
+    fun say(words: String, name: String, run: () -> Unit) {
+        deed = Deed(words, name, run)
+        said = words
+    }
+
+    /** Says what is wrong. Where an account is all that is missing, that is one press away. */
+    fun tell(problem: String) = if (problem == CONNECT) say(problem, "Log in") { logIn() } else said = problem
+
+    /** What the user has set, for a file that they keep. */
+    fun taken(): JSONObject = JSONObject().put("kelpline", 1).put("look", (colours ?: paint.to).look)
+        .put("looks", JSONArray(savedLooks.map { (name, look) -> JSONObject().put("name", name).put("look", look) }))
+        .put("sound", sound.whole()).put("never", JSONObject(never)).put("skip_explicit", skipExplicit).put("words_early", wordsEarly).put("even", even)
+
+    /** Takes it from such a file. What isn't in it stays as it is. */
+    fun take(all: JSONObject) {
+        all.optJSONObject("look")?.let(::wearWhole)
+        val looks = all.optJSONArray("looks").things().map { it.getString("name") to it.getJSONObject("look") }
+        if (looks.isNotEmpty()) keepLooks(savedLooks.filter { (name, _) -> looks.none { it.first == name } } + looks)
+        all.optJSONObject("sound")?.let(sound::take)
+        all.optJSONObject("never")?.let { more -> never = never + more.keys().asSequence().associateWith(more::getString) }
+        kept.edit().putString("never", JSONObject(never).toString()).apply()
+        if (all.has("skip_explicit")) skipExplicit(all.optBoolean("skip_explicit"))
+        if (all.has("words_early")) time(all.optInt("words_early"))
+        if (all.has("even")) even(all.optBoolean("even"))
     }
 
     fun welcomeDone() {

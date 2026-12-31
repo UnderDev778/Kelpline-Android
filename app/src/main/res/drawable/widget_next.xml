@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Next, a triangle and a bar in a box of 20 by 20 like the other icons. The colour comes from the widget. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,5 L11.5,10 L4,15 Z M13.5,4.5 H15.5 V15.5 H13.5 Z" />
+</vector>

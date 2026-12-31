@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -77,6 +78,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        App.it.seen = true
+        App.it.updates.seen()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        App.it.seen = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        App.it.player.keep()
+    }
 }
 
 @Composable
@@ -131,20 +147,24 @@ private fun Root() {
                 Modifier.align(Alignment.TopCenter).drawWithContent { if (!covered) drawContent() }
                     .then(if (floats) Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp).frosted(behind, paint, 28.dp) else Modifier.ledge(paint, top = true).statusBarsPadding()),
             ) { Mini(open = open) }
+            // On a phone that lies on its side there is no room for two bars above each other.
+            val low = LocalConfiguration.current.screenHeightDp < 480
             Column(
                 Modifier.align(Alignment.BottomCenter).drawWithContent { if (!covered) drawContent() }
                     .then(if (floats) Modifier.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp) else Modifier.ledge(paint, top = false).navigationBarsPadding()),
                 Arrangement.spacedBy(if (floats) 8.dp else 0.dp),
             ) {
-                if (here == "docked") Mini((if (floats) Modifier.frosted(behind, paint, 28.dp) else Modifier).pulls(curtain, tall), open)
-                Row(Modifier.padding(horizontal = if (floats) 4.dp else 0.dp), Arrangement.spacedBy(8.dp)) {
+                val song: @Composable (Modifier) -> Unit = { Mini((if (floats) it.frosted(behind, paint, 28.dp) else it).pulls(curtain, tall), open) }
+                if (here == "docked" && !low) song(Modifier)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (here == "docked" && low) song(Modifier.weight(1f))
                     Tabs(behind, Modifier.weight(1f), attached = !floats)
                     if (here == "floating") Bubble((if (floats) Modifier.frosted(behind, paint, 32.dp) else Modifier).pulls(curtain, tall), open)
                 }
             }
             Box(Modifier.fillMaxSize().onSizeChanged { tall = it.height.toFloat() }) { NowPage(curtain) }
         }
-        app.player.problem?.let { app.said = it; app.player.problem = null }
+        app.player.problem?.let { app.tell(it); app.player.problem = null }
         Menu(curtain)
         app.visit?.let { VisitPage(it) }
         Said()
@@ -261,14 +281,15 @@ private fun Said() {
     val paint = LocalPaint.current
     var last by remember { mutableStateOf("") }
     app.said?.let { last = it }
-    LaunchedEffect(app.said) { if (app.said != null) { delay(3200); app.said = null } }
+    LaunchedEffect(app.said) { if (app.said != null) { delay(if (app.deed?.words == app.said) 6000 else 3200); app.said = null } }
     Box(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp), Alignment.TopCenter) {
         AnimatedVisibility(app.said != null, enter = fadeIn() + slideInVertically { -it }, exit = fadeOut() + slideOutVertically { -it }) {
-            Words(
-                last,
-                Modifier.clip(paint.round(18)).drawBehind { drawRect(paint.sheet) }.glass(paint, 18.dp).padding(horizontal = 18.dp, vertical = 12.dp),
-                15, 600, lines = 4,
-            )
+            Row(Modifier.clip(paint.round(18)).drawBehind { drawRect(paint.sheet) }.glass(paint, 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Words(last, Modifier.weight(1f, fill = false).padding(horizontal = 18.dp, vertical = 12.dp), 15, 600, lines = 4)
+                app.deed?.takeIf { it.words == last }?.let { deed ->
+                    Words(deed.name, Modifier.press(paint.round(18)) { app.deed = null; app.said = null; deed.run() }.padding(horizontal = 18.dp, vertical = 12.dp), 15, 700, color = { paint.accent })
+                }
+            }
         }
     }
 }

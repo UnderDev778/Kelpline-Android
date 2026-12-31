@@ -7,7 +7,7 @@ Kelpline has no server, no account of its own, no ads and no statistics. Nothing
 | What | Where |
 |---|---|
 | The client ID and the sign-in from Spotify | Locked with a key in Android's key store. It is never part of a backup |
-| Look, equaliser and other settings, what was heard here, and what you keep without Spotify | The app's own folder, and your backup if Android makes one |
+| Look, equaliser and other settings, what was heard here, the queue, what you looked for lately, and what you keep without Spotify | The app's own folder, and your backup if Android makes one |
 | Covers, up to 60 MB | The app's cache |
 | Songs that you download or copy from your PC | The phone's Music folder, in one of their own. They stay when Kelpline is removed |
 | What Spotify's player keeps for itself | The app's own folder, never in a backup |
@@ -27,6 +27,9 @@ Kelpline has no server, no account of its own, no ads and no statistics. Nothing
   paste is looked up at `open.spotify.com`.
 - To the Internet Archive (`archive.org`), only while you look for free music there: what you
   search, and which songs you download.
+- To GitHub (`api.github.com`), once a day when you open Kelpline: the question what the newest
+  version is. If you press **Update**, it is downloaded from there. You can switch the question
+  off under **Settings > About and updates**.
 - Songs from your PC come straight from it, through your own Wi-Fi. That page is only open while
   you look at it in Kelpline, and has a code of six letters. It isn't encrypted, so don't use it
   in a Wi-Fi that strangers share.
@@ -36,7 +39,11 @@ address.
 
 **What it may do.** Android asks before Kelpline looks for music files on the phone, and before
 Android 10 also before it saves any. It uses the internet, plays in the background, and changes
-the sound for the equaliser. It asks for nothing else.
+the sound for the equaliser. The first time you update it, Android asks whether Kelpline may
+install apps. It only ever installs newer versions of itself. It asks for nothing else.
+
+**The file with everything.** **Settings > Save everything** writes your playlists, looks and
+settings into a file where you want it. Your sign-in is never in it.
 
 **Ending it.** **Log out**, on the page of your account, removes the sign-in and the cookies of
 Spotify's page. To take the permission back at Spotify, remove your app at

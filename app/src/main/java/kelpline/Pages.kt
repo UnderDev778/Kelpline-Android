@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import java.text.Normalizer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -139,7 +141,7 @@ fun room(top: Dp = 8.dp): PaddingValues {
     return PaddingValues(
         start = sides.calculateStartPadding(way), end = sides.calculateEndPadding(way),
         top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + top + if (song == "top") 72.dp else 0.dp,
-        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp + if (song == "docked") 76.dp else 0.dp,
+        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp + if (song == "docked" && LocalConfiguration.current.screenHeightDp >= 480) 76.dp else 0.dp,
     )
 }
 
@@ -180,6 +182,9 @@ private fun Home() {
                 Who { app.go(Place.Account) }
             }
         }
+        val updates = app.updates
+        if (updates.fresh != null) item { FreshCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        if (updates.new != null && updates.later != updates.new?.number) item { UpdateCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), later = true) }
         shelf("Heard lately", home.heard.distinctBy { it.uri }.take(14))
         if (home.often.isNotEmpty()) {
             item { Title("Your most played songs this month") }
@@ -270,14 +275,34 @@ private fun Search() {
             Load.Failed(problem.message.orEmpty())
         }
     }
+    // The music on this phone is there at once, and without internet.
+    val files by produceState(emptyList<Song>(), app.version) { value = app.files() }
+    val own = remember(text, files) { fitting(files, text) }
+    LaunchedEffect(text, found) {
+        if (own.isEmpty() && (found as? Load.Ready)?.it?.songs.isNullOrEmpty()) return@LaunchedEffect
+        // Only what somebody stays with was meant.
+        delay(2000)
+        app.searched(text)
+    }
     LazyColumn(Modifier.fillMaxSize().testTag("search"), contentPadding = room()) {
         item { SearchField(text, "What do you want to hear?") { text = it } }
+        if (own.isNotEmpty()) {
+            item { Title("On this phone") }
+            itemsIndexed(own.take(5)) { i, song -> SongRow(song) { app.player.play(own, i, "On this phone") } }
+        }
         when (val now = found) {
-            null -> item { Note("Songs, artists and albums. Type a name.") }
+            null -> if (text.isBlank()) {
+                if (app.searched.isEmpty()) item { Note("Songs, artists and albums. Type a name.") }
+                else {
+                    item { Title("Searched lately") }
+                    items(app.searched, { it }) { old -> Searched(old) { text = old } }
+                    item { Box(Modifier.padding(start = 18.dp, top = 10.dp)) { TextButton("Forget them all") { app.forgetSearched() } } }
+                }
+            }
             Load.Wait -> item { Note("Searching…") }
             is Load.Failed -> item { Note(now.why) }
             is Load.Ready -> with(now.it) {
-                if (songs.isEmpty() && artists.isEmpty() && albums.isEmpty()) item { Note("Nothing was found for “$text”.") }
+                if (own.isEmpty() && songs.isEmpty() && artists.isEmpty() && albums.isEmpty()) item { Note("Nothing was found for “$text”.") }
                 tiles("Artists", artists)
                 if (songs.isNotEmpty()) item { Title("Songs") }
                 itemsIndexed(if (all) songs else songs.take(6)) { i, song -> SongRow(song) { app.player.play(songs, i, "Search") } }
@@ -288,6 +313,28 @@ private fun Search() {
                 tiles("Playlists", playlists)
             }
         }
+    }
+}
+
+/** Songs that have all of these words in their name, artist or album, however they are written. */
+fun fitting(songs: List<Song>, text: String): List<Song> {
+    fun plain(words: String) = Normalizer.normalize(words, Normalizer.Form.NFD).filterNot { it.category == CharCategory.NON_SPACING_MARK }.lowercase()
+    val words = plain(text).split(' ').filter { it.isNotBlank() }
+    if (words.isEmpty()) return emptyList()
+    return songs.filter { song -> plain("${song.name} ${song.by} ${song.album?.name.orEmpty()}").let { all -> words.all { it in all } } }
+}
+
+/** Something that was looked for before. */
+@Composable
+private fun Searched(text: String, pressed: () -> Unit) {
+    val paint = LocalPaint.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).press(paint.round(14), pressed = pressed).padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(Icons.clock, side = 20.dp) { paint.muted }
+        Words(text, Modifier.weight(1f).padding(horizontal = 14.dp), 16)
+        IconButton(Icons.close, "Forget $text", glyph = 16.dp, color = { paint.muted }) { App.it.forgetSearched(text) }
     }
 }
 

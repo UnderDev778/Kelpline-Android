@@ -5,11 +5,13 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -38,9 +40,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -56,12 +60,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -69,6 +80,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -123,11 +137,18 @@ fun Bubble(modifier: Modifier = Modifier, open: () -> Unit) {
     val song = player.song ?: return
     val place = rememberPlace(player, 500)
     Row(modifier.height(64.dp).press(paint.round(28), "Open the song", pressed = open).padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Cover(song.small, paint.round(8), Modifier.size(42.dp), Covers.SMALL)
-            Box(Modifier.size(42.dp, 3.dp).drawBehind { line(paint, if (player.length > 0) place.value / player.length.toFloat() else 0f, 2.5.dp.toPx(), 0f) })
+        Cover(song.small, paint.round(10), Modifier.size(44.dp), Covers.SMALL)
+        // There is no room for a line, so the place in the song goes around the button.
+        Box(Modifier.padding(start = 4.dp).size(44.dp).drawBehind {
+            val thick = 2.5.dp.toPx()
+            val room = Size(size.width - thick - 6.dp.toPx(), size.height - thick - 6.dp.toPx())
+            val from = Offset((size.width - room.width) / 2, (size.height - room.height) / 2)
+            drawArc(paint.wash(0.16f), 0f, 360f, false, from, room, style = Stroke(thick))
+            val part = if (player.length > 0) place.value / player.length.toFloat() else 0f
+            drawArc(paint.accent, -90f, 360f * part.coerceIn(0f, 1f), false, from, room, style = Stroke(thick, cap = StrokeCap.Round))
+        }, Alignment.Center) {
+            IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play", glyph = 18.dp) { player.toggle() }
         }
-        IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play") { player.toggle() }
     }
 }
 
@@ -139,19 +160,34 @@ fun Mini(modifier: Modifier = Modifier, open: () -> Unit) {
     val paint = LocalPaint.current
     val song = player.song ?: return
     val place = rememberPlace(player, 500)
-    Column(modifier.fillMaxWidth().press(paint.round(28), "Open the song", pressed = open)) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(3.dp).drawBehind {
-            line(paint, if (player.length > 0) place.value / player.length.toFloat() else 0f, 2.5.dp.toPx(), 0f)
-        })
-        Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Cover(song.small, paint.round(10), Modifier.size(46.dp), Covers.SMALL)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Words(song.name, size = 16, weight = 700)
-                Words(song.by, size = 14, color = { paint.muted })
-            }
-            if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
-            IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play") { player.toggle() }
+    val scope = rememberCoroutineScope()
+    // A swipe to the side goes to the next song or the one before.
+    val slide = remember { Animatable(0f) }
+    val far = with(LocalDensity.current) { 64.dp.toPx() }
+    val drag = rememberDraggableState { by -> scope.launch { slide.snapTo((slide.value + by).coerceIn(-far * 1.5f, far * 1.5f)) } }
+    val swiped = Modifier.draggable(drag, Orientation.Horizontal, onDragStopped = { speed ->
+        when {
+            slide.value < -far || slide.value < 0 && speed < -1200 -> player.next()
+            slide.value > far || slide.value > 0 && speed > 1200 -> player.previous()
         }
+        slide.animateTo(0f, spring(0.8f, 500f))
+    })
+    Row(
+        modifier.then(swiped).fillMaxWidth().press(paint.round(28), "Open the song", pressed = open).padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val along = Modifier.graphicsLayer { translationX = slide.value * 0.6f; alpha = 1f - 0.7f * abs(slide.value) / (far * 1.5f) }
+        Cover(song.small, paint.round(12), along.size(50.dp), Covers.SMALL)
+        // The line belongs to the name. At the edge of the bar its round corners would cut it off.
+        Column(Modifier.weight(1f).then(along).padding(start = 12.dp, end = 8.dp)) {
+            Words(song.name, size = 16, weight = 700)
+            Words(song.by, size = 13, color = { paint.muted })
+            Box(Modifier.fillMaxWidth().padding(top = 7.dp).height(3.dp).drawBehind {
+                line(paint, if (player.length > 0) place.value / player.length.toFloat() else 0f, 3.dp.toPx(), 0f)
+            })
+        }
+        if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
+        IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play") { player.toggle() }
     }
 }
 
@@ -212,8 +248,8 @@ private fun Controls(song: Song, curtain: Curtain, side: Side, change: (Side) ->
     Column {
         Row(Modifier.padding(start = 26.dp, end = 16.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Words(song.name, size = 25, weight = 800)
-                Words(song.by, size = 17, color = { paint.muted })
+                Words(song.name, size = 25, weight = 800, glides = true)
+                Words(song.by, size = 17, glides = true, color = { paint.muted })
             }
             if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", side = 52.dp, glyph = 27.dp, color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
         }
@@ -345,20 +381,46 @@ private fun SeekLine(player: Player) {
     }
 }
 
+/** How tall a row of the queue is. They are all the same, so that it is clear where a moved one goes. */
+private val ROW = 62.dp
+
 @Composable
 private fun UpNext(player: Player) {
     val paint = LocalPaint.current
+    val haptic = LocalHapticFeedback.current
     val next = player.upNext
+    val tall = with(LocalDensity.current) { ROW.toPx() }
+    // The row that is being moved, counted from the next song, and how far it is from its place.
+    var held by remember { mutableIntStateOf(-1) }
+    var way by remember { mutableFloatStateOf(0f) }
+    // The next song began meanwhile, so the rows are others.
+    LaunchedEffect(player.at, next.size) { held = -1 }
+    fun goal() = (held + (way / tall).roundToInt()).coerceIn(0, player.upNext.lastIndex.coerceAtLeast(0))
     LazyColumn(Modifier.fillMaxSize().testTag("next"), contentPadding = PaddingValues(vertical = 8.dp)) {
         item { Title("Up next") }
         if (next.isEmpty()) item {
             Note("Nothing follows this song. Hold any song to add it.")
         }
         itemsIndexed(next) { i, song ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val at = player.at + 1 + i
+            val at = player.at + 1 + i
+            val aside = when {
+                held < 0 || i == held -> 0f
+                i in held + 1..goal() -> -tall
+                i in goal() until held -> tall
+                else -> 0f
+            }
+            // Once it is let go the rows are in their new order already, so nothing may move then.
+            val shift by animateFloatAsState(aside, if (held < 0) snap() else spring(0.9f, 700f), label = "row")
+            val lifted = i == held
+            Row(
+                Modifier.zIndex(if (lifted) 1f else 0f).graphicsLayer {
+                    translationY = if (lifted) way else shift
+                    if (lifted) { scaleX = 1.02f; scaleY = 1.02f }
+                }.height(ROW).then(if (lifted) Modifier.padding(horizontal = 8.dp).clip(paint.round(14)).drawBehind { drawRect(paint.sheet) } else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
-                    Modifier.weight(1f).padding(start = 8.dp).press(paint.round(14)) { player.go(at) }.padding(horizontal = 10.dp, vertical = 7.dp),
+                    Modifier.weight(1f).padding(start = if (lifted) 0.dp else 8.dp).press(paint.round(14)) { player.go(at) }.padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Cover(song.small, paint.round(9), Modifier.size(46.dp), Covers.SMALL)
@@ -367,7 +429,23 @@ private fun UpNext(player: Player) {
                         Words(song.by, size = 14, color = { paint.muted })
                     }
                 }
-                IconButton(Icons.close, "Take ${song.name} out", Modifier.padding(end = 8.dp), glyph = 18.dp, color = { paint.muted }) { player.takeOut(at) }
+                IconButton(Icons.close, "Take ${song.name} out", glyph = 18.dp, color = { paint.muted }) { player.takeOut(at) }
+                Box(
+                    Modifier.padding(end = 8.dp).size(44.dp).semantics {
+                        contentDescription = "Move ${song.name}"
+                        customActions = listOf(
+                            CustomAccessibilityAction("Play it earlier") { player.move(at, at - 1); true },
+                            CustomAccessibilityAction("Play it later") { player.move(at, at + 1); true },
+                        )
+                    }.pointerInput(player.at, next.size, i) {
+                        detectVerticalDragGestures(
+                            onDragStart = { held = i; way = 0f; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                            onDragEnd = { player.move(at, player.at + 1 + goal()); held = -1 },
+                            onDragCancel = { held = -1 },
+                        ) { touch, by -> touch.consume(); way += by }
+                    },
+                    Alignment.Center,
+                ) { Glyph(Icons.grip, side = 20.dp) { paint.muted } }
             }
         }
     }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pause, two filled bars in a box of 20 by 20 like the other icons. The colour comes from the widget. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.5,4 H8.5 V16 H5.5 Z M11.5,4 H14.5 V16 H11.5 Z" />
+</vector>

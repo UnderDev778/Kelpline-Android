@@ -14,9 +14,14 @@ class Fade(private val scope: CoroutineScope, private val put: (Float) -> Unit) 
     private var level = 1f
     private var going: Job? = null
     private var goal = 1f
+    /** How long the change that is going on takes. */
+    private var pace = 0L
 
     /** Goes silent, and returns once it is. */
     suspend fun out() = go(0f, OUT).join()
+
+    /** Goes silent so slowly that nobody notices. */
+    suspend fun sleep() = go(0f, SLEEP).join()
 
     /** Comes back, if it isn't there already. */
     fun back() {
@@ -36,9 +41,11 @@ class Fade(private val scope: CoroutineScope, private val put: (Float) -> Unit) 
     }
 
     private fun go(to: Float, long: Long): Job {
-        going?.takeIf { it.isActive && goal == to }?.let { return it }
+        // Somebody who presses something doesn't wait for the slow one of the sleep timer.
+        going?.takeIf { it.isActive && goal == to && pace <= long }?.let { return it }
         going?.cancel()
         goal = to
+        pace = long
         val from = level
         // From halfway it only takes half as long.
         val whole = (long * kotlin.math.abs(to - from)).toLong()
@@ -50,7 +57,7 @@ class Fade(private val scope: CoroutineScope, private val put: (Float) -> Unit) 
                 val part = passed / whole.toFloat()
                 // Slow at both ends, so that the change itself can't be heard.
                 set(from + (to - from) * part * part * (3 - 2 * part))
-                delay(STEP)
+                delay(if (long > 1000) STEP * 5 else STEP)
             }
             set(to)
         }.also { going = it }
@@ -61,5 +68,6 @@ class Fade(private val scope: CoroutineScope, private val put: (Float) -> Unit) 
         const val OUT = 130L
         const val IN = 220L
         const val STEP = 12L
+        const val SLEEP = 9_000L
     }
 }

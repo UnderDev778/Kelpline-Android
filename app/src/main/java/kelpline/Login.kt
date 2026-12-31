@@ -53,8 +53,6 @@ private const val REDIRECT = "http://127.0.0.1:8000/callback"
 fun madeAt(address: String): String? =
     Regex("""^https://developer\.spotify\.com/dashboard/([0-9a-f]{32})(?:[/?#].*)?$""").find(address)?.groupValues?.get(1)
 
-private fun isList(address: String) = address.substringBefore('?').substringBefore('#').trimEnd('/') == App.DASHBOARD
-
 /**
  * One of Spotify's own pages. Kelpline fills in what it can and notices by itself when it is
  * done, so nothing has to be copied. Passwords are typed into Spotify's page and are never
@@ -67,7 +65,7 @@ fun VisitPage(visit: Visit) {
     val context = LocalContext.current
     val outside = { app.visitOutside { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) } }
     val (name, about) = when (visit) {
-        Visit.Make -> "Log in with Spotify" to "Log in, and Spotify shows a form that Kelpline fills in. Read Spotify's terms, tick them and press Save. This is only needed once, and Spotify wants Premium for it. If you did it on your PC already, go back to the list and open that entry."
+        Visit.Make -> "Log in with Spotify" to "Sign in, and Kelpline does the rest. The first time, Spotify also wants you to read its terms, tick them and press Save. On your next device you only sign in. Playing on a phone needs Premium."
         is Visit.Agree -> "One last press" to "Press Agree on Spotify's page, and your music is here."
     }
     BackHandler { app.endVisit() }
@@ -105,7 +103,7 @@ private fun Site(visit: Visit, modifier: Modifier) {
             val guide = site.webViewClient as Guide
             if (guide.visit != visit) {
                 guide.visit = visit
-                site.loadUrl(if (visit is Visit.Agree) visit.address else App.CREATE)
+                site.loadUrl(if (visit is Visit.Agree) visit.address else App.DASHBOARD)
             }
         },
         onRelease = { it.destroy() },
@@ -115,11 +113,11 @@ private fun Site(visit: Visit, modifier: Modifier) {
 /** Goes along on Spotify's pages, and keeps to them. */
 private class Guide(private val app: App) : WebViewClient() {
     var visit: Visit? = null
-    /** Whether the list of entries may stay open. After signing in it is in the way once. */
-    private var led = true
-    private val filler by lazy {
-        val words = JSONObject().put("form", App.CREATE).put("name", "Kelpline").put("description", "Plays my music in Kelpline on my phone.")
-            .put("redirect", REDIRECT).put("kinds", JSONArray(listOf("Web API", "Web Playback SDK")))
+    /** Finds the user's entry, or fills in the form for one. Agreeing to Spotify's terms stays theirs. */
+    private val helper by lazy {
+        val words = JSONObject().put("list", App.DASHBOARD).put("form", App.CREATE).put("name", "Kelpline")
+            .put("description", "Plays my music in Kelpline, for me only.").put("redirect", REDIRECT)
+            .put("kinds", JSONArray(listOf("Web API", "Web Playback SDK"))).put("turn", System.currentTimeMillis())
         "(${app.assets.open("fill_in.js").bufferedReader().readText().trimEnd().trimEnd(';')})($words);"
     }
 
@@ -127,7 +125,7 @@ private class Guide(private val app: App) : WebViewClient() {
         val to = request.url
         if (!request.isForMainFrame) return false
         if (to.host == "accounts.google.com") {
-            app.said = "Google doesn't let anybody sign in inside an app. Press “Use my browser”, or log in with your email address."
+            app.said = "Google doesn't let anybody sign in inside an app. Enter the email address of your Google account instead, and Spotify sends you a code."
             return true
         }
         // The answer comes back to Kelpline, which listens on this phone for it.
@@ -136,18 +134,11 @@ private class Guide(private val app: App) : WebViewClient() {
     }
 
     override fun doUpdateVisitedHistory(view: WebView, address: String, again: Boolean) {
-        if (Uri.parse(address).host == "accounts.spotify.com") led = false
-        if (visit != Visit.Make) return
-        madeAt(address)?.let { return app.made(it) }
-        // Whoever goes back to the list from the form wants an entry that is there already.
-        if (isList(address) && !led) {
-            led = true
-            view.post { view.loadUrl(App.CREATE) }
-        }
+        if (visit == Visit.Make) madeAt(address)?.let(app::made)
     }
 
     override fun onPageFinished(view: WebView, address: String) {
-        if (visit == Visit.Make && Uri.parse(address).host == "developer.spotify.com") view.evaluateJavascript(filler, null)
+        if (visit == Visit.Make && Uri.parse(address).host == "developer.spotify.com") view.evaluateJavascript(helper, null)
     }
 }
 
@@ -168,7 +159,7 @@ fun AccountPage() {
             item { Words(problem, Modifier.padding(horizontal = 18.dp), 15, 600, 5, color = { paint.fault }) }
         }
         if (app.account != null) return@LazyColumn
-        item { Entry(Icons.link, "More ways", if (app.moreWays) "Press to close" else "With your own browser, or with the code from your PC") { app.moreWays = !app.moreWays } }
+        item { Entry(Icons.link, "More ways", if (app.moreWays) "Press to close" else "Your browser, or the code from your PC") { app.moreWays = !app.moreWays } }
         if (!app.moreWays) return@LazyColumn
         item {
             Step(1, "Open your entry on Spotify's page", "If you use Kelpline on your PC, you may have one already. If not, press “Create app”, choose any name, tick “Web API” and “Web Playback SDK”, and enter this address:") {

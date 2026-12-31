@@ -29,7 +29,11 @@ The pictures are of version 0.1.0. Newer ones have more looks and other settings
 - **Without internet.** Keep your own files in Kelpline, copy songs from your PC over your Wi-Fi,
   and download music that its makers give away. Songs from Spotify are protected and can't be
   saved.
-- **Light.** The download is 8 MB. It opens in a blink and keeps playing with the screen off.
+- **Goes on where you stopped.** The queue and the place in the song are still there when you open
+  it again. Songs in the queue can be moved, and a widget for the home screen has the buttons.
+- **Updates itself.** Kelpline tells you when there is a newer version, and one press installs it.
+- **Yours.** All your playlists, looks and settings go into one file, for another phone or your PC.
+- **Light.** The download is 9 MB. It opens in a blink and keeps playing with the screen off.
 
 There is also [Kelpline for Windows](https://github.com/UnderDev778/Kelpline). A look that you
 copy on one can be pasted on the other.
@@ -40,6 +44,9 @@ copy on one can be pasted on the other.
    [newest release](https://github.com/UnderDev778/Kelpline-Android/releases/latest).
 2. Open it. Android warns about apps that don't come from the Play Store, and asks once
    whether your browser may install them.
+
+**If you have version 0.1.0,** remove it first, as it was signed with another key. From 0.2.0 on,
+new versions go over the old one. Since 5.0.0 Kelpline finds and installs them by itself.
 
 It needs Android 8 or newer and a 64-bit phone, which nearly all since 2017 are. The glass
 bends light from Android 13 on, and blurs from Android 12 on.
@@ -54,11 +61,17 @@ like this to be registered under your own name, once. Kelpline opens Spotify's p
 fills it in:
 
 1. Sign in on Spotify's own page. Kelpline doesn't read what you type there.
-2. Read Spotify's terms, tick them and press **Save**. That part is only yours to do.
-3. Kelpline takes the Client ID from the address of the page, and asks Spotify to let you in.
+2. The first time, read Spotify's terms, tick them and press **Save**. That part is only yours to
+   do.
+3. Press **Agree**, and your music is here.
+
+On your next phone, or if you use Kelpline on your PC already, you only sign in and agree, as
+Kelpline finds the entry that is there. A sign-in lasts half a year. After that Spotify wants to
+see you once more.
 
 Signing in with Google doesn't work on a page inside an app, because Google doesn't allow it.
-Take your e-mail address, or **More ways** and then your browser. There you can also enter a
+Type the e-mail address of your Google account instead, and Spotify sends you a code. Or take
+**More ways** and then your browser. There you can also enter a
 Client ID that you have already, such as the one from Kelpline for Windows. The address to give
 to Spotify is `http://127.0.0.1:8000/callback`.
 
@@ -85,8 +98,17 @@ rustup toolchain install 1.100.1 --target aarch64-linux-android
 .\gradlew assembleRelease
 ```
 
+The screens can be tried on the PC, without a phone. This opens every page and presses every
+button, and `-Ppictures=<folder>` keeps a picture of each:
+
+```powershell
+cargo build --manifest-path rust\Cargo.toml -p kelp-phone --features screen-check
+.\gradlew testDebugUnitTest "-PrustHost=$PWD\rust\target\debug"
+```
+
 Your build is signed with your own debug key. Android only updates an app with one that has the
-same key, so take the other one off first. [How it is built](docs/ARCHITECTURE.md).
+same key, so take the other one off first. `release.ps1` builds what is released, and stops if
+it has another signature than the versions before. [How it is built](docs/ARCHITECTURE.md).
 
 The code is under the [MIT licence](LICENSE). The font is Sofia Sans, under the
 [SIL Open Font License](docs/font-license.txt).

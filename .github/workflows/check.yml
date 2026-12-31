@@ -37,3 +37,6 @@ jobs:
       - run: rustup toolchain install $env:RUST --profile minimal --target aarch64-linux-android
       - run: ./rust.ps1 -Sdk $env:ANDROID_HOME
       - run: ./gradlew.bat lintRelease assembleRelease --console=plain
+      # Every page and every button, on this computer.
+      - run: cargo build --manifest-path rust/Cargo.toml -p kelp-phone --features screen-check --locked
+      - run: ./gradlew.bat testDebugUnitTest "-PrustHost=$PWD\rust\target\debug" --console=plain
