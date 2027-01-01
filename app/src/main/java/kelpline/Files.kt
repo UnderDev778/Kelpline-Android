@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +59,8 @@ fun DownloadsPage() {
     val memory = LocalMemory.current
     @Suppress("UNCHECKED_CAST")
     val songs by produceState(memory["songs"] as List<Song>?, app.version, may.given) { value = app.files(own = true).also { memory["songs"] = it } }
-    LazyColumn(Modifier.fillMaxSize().testTag("downloads"), contentPadding = room()) {
+    val place = rememberLazyListState()
+    Gripped(place, songs.orEmpty().size, if (downloads.coming.isEmpty()) 6 else 7) { LazyColumn(Modifier.fillMaxSize().testTag("downloads"), place, contentPadding = room()) {
         item { Back("Downloads") }
         item { Words("These songs are files on your phone, and play without internet.", Modifier.padding(horizontal = 18.dp, vertical = 4.dp), 15, lines = 3, color = { paint.muted }) }
         if (!may.given) return@LazyColumn item { AskToWrite(may) }
@@ -78,8 +80,8 @@ fun DownloadsPage() {
                 else IconButton(Icons.bin, "Delete ${song.name} from this phone", Modifier.padding(end = 6.dp), side = 40.dp, glyph = 19.dp, color = { paint.muted }) { sure = song.uri }
             }
         }
-        item { Note("Songs from Spotify can't be kept here. They are protected, and only Spotify's own app may save them for listening without internet.") }
-    }
+        item { Note("Songs from Spotify can't be kept here. They are protected, and only Spotify's own app may save them for listening without internet. If you have a song as a file too, Kelpline plays that one while you're offline.") }
+    } }
 }
 
 /** Before Android 10 other apps' files and the Music folder need a yes. */

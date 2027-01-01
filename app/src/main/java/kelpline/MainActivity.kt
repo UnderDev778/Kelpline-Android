@@ -166,6 +166,7 @@ private fun Root() {
         }
         app.player.problem?.let { app.tell(it); app.player.problem = null }
         Menu(curtain)
+        Keep()
         app.visit?.let { VisitPage(it) }
         Said()
     }
@@ -190,11 +191,10 @@ private fun Menu(curtain: Curtain) {
     val scope = rememberCoroutineScope()
     // What it shows stays while it goes away.
     var last by remember { mutableStateOf<Pair<Song, String?>?>(null) }
-    var choosing by remember { mutableStateOf(false) }
     var timing by remember { mutableStateOf(false) }
-    LaunchedEffect(app.menu) { app.menu?.let { last = it; choosing = false; timing = false } }
+    LaunchedEffect(app.menu) { app.menu?.let { last = it; timing = false } }
     val close = { app.menu = null }
-    BackHandler(app.menu != null) { if (choosing || timing) { choosing = false; timing = false } else close() }
+    BackHandler(app.menu != null) { if (timing) timing = false else close() }
     AnimatedVisibility(app.menu != null, enter = fadeIn(), exit = fadeOut()) {
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = 0.5f)) }.pointerInput(Unit) { detectTapGestures { close() } })
     }
@@ -221,25 +221,10 @@ private fun Menu(curtain: Curtain) {
                             close()
                         }
                     }
-                } else if (choosing) {
-                    // Only playlists on this phone take its files.
-                    val here = !app.canLike(song)
-                    val own = app.playlists.filter { it.uri.startsWith("open:playlist:") || !here && it.uri.startsWith("spotify:playlist:") }
-                    own.forEach { tile ->
-                        Choice(Icons.queue, tile.name) { app.change("Added to ${tile.name}") { Core.call("add", "uri" to tile.uri, "song" to (if (tile.uri.startsWith("open:")) song else app.onSpotify(song)).json()) }; close() }
-                    }
-                    NameField("New playlist", "Create") { name ->
-                        app.change("Added to $name") {
-                            val new = tileOf(Core.thing("create", "name" to name, "song" to song.json()))
-                            Core.call("add", "uri" to new.uri, "song" to (if (here) song else app.onSpotify(song)).json())
-                        }
-                        close()
-                    }
                 } else {
                     Choice(Icons.next, "Play next") { app.player.playNext(song); app.said = "Plays next"; close() }
                     Choice(Icons.enqueue, "Add to the queue") { app.player.enqueue(song); app.said = "Added to the queue"; close() }
-                    if (app.canLike(song)) Choice(Icons.heart, "Add to Liked songs") { app.like(song, true); close() }
-                    Choice(Icons.add, "Add to a playlist") { choosing = true }
+                    Choice(Icons.plus, if (app.canLike(song)) "Add to Liked songs or a playlist" else "Add to a playlist") { close(); app.keeping = Keeping(song) }
                     if (song == app.player.song) Choice(Icons.pause, "Stop the music later") { timing = true }
                     Choice(Icons.block, "Never play this song") { app.neverPlay(song.uri, song.name); app.said = "Never again. You can change it in the settings."; close() }
                     song.artists.firstOrNull()?.let { artist ->

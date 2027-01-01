@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -97,6 +98,11 @@ class HomeData(
     val artists: List<Tile> = emptyList(),
 )
 
+private const val UNKNOWN = "Unknown artist"
+
+/** A name without what is added to it in brackets or after a dash, and without signs. */
+fun plain(name: String) = name.lowercase().substringBefore(" (").substringBefore(" - ").filter { it.isLetterOrDigit() }
+
 /** Everything that lives as long as the app does. */
 class App : Application() {
     companion object {
@@ -131,8 +137,25 @@ class App : Application() {
     /** Goes up with each change of the library, so that open pages read it again. */
     var version by mutableIntStateOf(0)
         private set
+    /** Whether the song that is on is liked, and which playlists on this phone have it. */
     var loved by mutableStateOf(false)
         private set
+    var holding by mutableStateOf<Set<String>>(emptySet())
+        private set
+    /** The song that is to be kept somewhere, while the places for it are shown. */
+    var keeping by mutableStateOf<Keeping?>(null)
+    /** Whether the phone has no internet just now. */
+    var offline by mutableStateOf(false)
+        private set
+    /** Whether an account was connected the last time. */
+    var signedIn by mutableStateOf(false)
+        private set
+    /** Whether the account is only missing because Spotify can't be reached. */
+    val absent get() = signedIn && account == null && offline
+    /** The music files on this phone, and the same by their names, for finding one quickly. */
+    var stock by mutableStateOf<List<Song>>(emptyList())
+        private set
+    private var byName = emptyMap<String, List<Song>>()
     /** The song whose menu is open, and the playlist it was opened in. */
     var menu by mutableStateOf<Pair<Song, String?>?>(null)
     var said by mutableStateOf<String?>(null)
@@ -215,6 +238,7 @@ class App : Application() {
         kept = getSharedPreferences("kelpline", MODE_PRIVATE)
         look = JSONObject(kept.getString("look", null) ?: "{\"skin\":\"kelp\"}")
         welcomed = kept.getBoolean("welcomed", false)
+        signedIn = kept.getBoolean("signed_in", false)
         wordsEarly = kept.getInt("words_early", 0)
         skipExplicit = kept.getBoolean("skip_explicit", false)
         even = kept.getBoolean("even", true)
@@ -224,6 +248,8 @@ class App : Application() {
         Core.safe = safe
         Core.now("begin", "folder" to filesDir.path, "kept" to safe.open())
         Covers.begin(this)
+        Shelf.begin(this)
+        watchInternet(this) { has -> scope.launch { internet(has) } }
         paint = Paint(Colours(Core.now("colours", "look" to look) as JSONObject))
         player = Player(this, scope)
         sound = Sound(scope, { kept.edit().putString("sound", it.toString()).apply() }, JSONObject(kept.getString("sound", null) ?: "{}"))
@@ -233,7 +259,10 @@ class App : Application() {
         follow()
         restore()
         scope.launch { sound.begin() }
-        scope.launch(Dispatchers.IO) { Covers.tidy() }
+        scope.launch(Dispatchers.IO) {
+            Covers.tidy()
+            Shelf.tidy()
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -279,6 +308,7 @@ class App : Application() {
         scope.launch {
             snapshotFlow { player.song to version }.collectLatest { (song, _) ->
                 loved = song != null && runCatching { Core.call("is_liked", "uri" to song.uri) as Boolean }.getOrDefault(false)
+                holding = song?.let { holding(it) }.orEmpty()
             }
         }
         scope.launch { snapshotFlow { Triple(player.song, player.playing, colours) }.collectLatest { Widget.show(this@App) } }
@@ -288,10 +318,25 @@ class App : Application() {
         }
     }
 
+    /** The phone has internet again, or none any more. */
+    internal fun internet(has: Boolean) {
+        if (offline == !has) return
+        offline = !has
+        // What is open is read again, as far as it can be.
+        if (has && signedIn && account == null && signing?.isActive != true) restore() else refresh()
+    }
+
     // The account.
 
+    private var restoring: Job? = null
+
     /** Signs in again with what was kept, or goes on without an account. */
-    private fun restore() = scope.launch {
+    private fun restore() {
+        restoring?.cancel()
+        restoring = scope.launch { goOn() }
+    }
+
+    private suspend fun goOn() {
         connecting = true
         code = Core.thing("account").word("app").orEmpty()
         var wait = 4_000L
@@ -311,19 +356,27 @@ class App : Application() {
                     load()
                 }
                 first = false
-                if (code.isEmpty() && !checking || "ended" in problem.message.orEmpty()) return@launch
+                if ("ended" in problem.message.orEmpty()) signedIn(false)
+                if (code.isEmpty() && !checking || "ended" in problem.message.orEmpty()) return
             }
             delay(wait)
             wait = (wait * 2).coerceAtMost(60_000)
         }
         // Somebody is signing in by hand just now, which goes on by itself.
-        if (signing?.isActive == true) return@launch
+        if (signing?.isActive == true) return
         connecting = false
         refresh()
         load()
     }
 
+    private fun signedIn(now: Boolean) {
+        signedIn = now
+        kept.edit().putBoolean("signed_in", now).apply()
+        if (!now) scope.launch(Dispatchers.IO) { Shelf.forget() }
+    }
+
     private fun welcome(person: JSONObject) {
+        signedIn(true)
         account = Person(person.optString("name"), person.word("image"))
         accountProblem = null
         freeAccount = false
@@ -423,6 +476,7 @@ class App : Application() {
         // Spotify's pages in here forget who signed in, too.
         CookieManager.getInstance().removeAllCookies(null)
         account = null
+        signedIn(false)
         home = HomeData()
         load()
     }
@@ -472,7 +526,7 @@ class App : Application() {
         looking = false
         homeProblem = null
         val own = try {
-            Core.thing("home")
+            Shelf.thing("home")
         } catch (problem: Core.Problem) {
             homeProblem = problem.message
             null
@@ -507,8 +561,9 @@ class App : Application() {
 
     fun refresh() {
         scope.launch {
-            playlists = runCatching { (Core.call("playlists") as JSONArray).things().map(::tileOf) }.getOrDefault(playlists)
+            playlists = runCatching { (Shelf.call("playlists") as JSONArray).things().map(::tileOf) }.getOrDefault(playlists)
         }
+        scope.launch { know(files()) }
         version++
     }
 
@@ -538,7 +593,34 @@ class App : Application() {
 
     /** The song as Spotify knows it, which a connected account needs. */
     suspend fun onSpotify(song: Song): Song =
-        if (account == null) song else player.lookUp(song) ?: throw Core.Problem("Spotify doesn't have this song.")
+        if (absent) throw Core.Problem("You're offline, so your Spotify library can't be changed just now.")
+        else if (account == null) song else player.lookUp(song) ?: throw Core.Problem("Spotify doesn't have this song.")
+
+    /** The playlists on this phone that have this song. Spotify's own would have to be read whole for that. */
+    suspend fun holding(song: Song): Set<String> = runCatching {
+        (Core.call("holding", "uri" to song.uri) as JSONArray).let { all -> List(all.length()) { all.getString(it) }.toSet() }
+    }.getOrDefault(emptySet())
+
+    internal fun know(files: List<Song>) {
+        byName = files.groupBy { plain(it.name) }
+        stock = files
+    }
+
+    /**
+     * The same song as a file on this phone, if there is one. Names are written in many ways, so
+     * the artist has to fit as well, and the length, as live ones and remixes have the same name.
+     */
+    fun here(song: Song): Song? {
+        if (song.isKept) return song
+        // Whoever asks is asked again once there are others.
+        if (stock.isEmpty()) return null
+        val far = { file: Song -> if (song.ms > 0 && file.ms > 0) abs(song.ms - file.ms) else null }
+        return byName[plain(song.name)]?.firstOrNull { file ->
+            val by = plain(file.by)
+            if (by == plain(UNKNOWN)) far(file)?.let { it < 2_000 } == true
+            else (far(file) ?: 0) < 8_000 && song.artists.any { artist -> plain(artist.name).let { it.isNotEmpty() && (it in by || by in it) } }
+        }
+    }
 
     /** The music on this phone, by name, or only what Kelpline has put there. */
     suspend fun files(own: Boolean = false): List<Song> = withContext(Dispatchers.IO) {
@@ -558,7 +640,7 @@ class App : Application() {
         found?.use { row ->
             while (row.moveToNext()) {
                 val cover = ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, row.getLong(4)).toString()
-                val artist = row.getString(2)?.takeIf { it != MediaStore.UNKNOWN_STRING } ?: "Unknown artist"
+                val artist = row.getString(2)?.takeIf { it != MediaStore.UNKNOWN_STRING } ?: UNKNOWN
                 songs += Song(
                     uri = ContentUris.withAppendedId(all, row.getLong(0)).toString(), name = row.getString(1).orEmpty(),
                     artists = listOf(Name(artist, null)), album = row.getString(3)?.let { Name(it, null) },
@@ -687,6 +769,14 @@ class App : Application() {
 
     /** Says what is wrong. Where an account is all that is missing, that is one press away. */
     fun tell(problem: String) = if (problem == CONNECT) say(problem, "Log in") { logIn() } else said = problem
+
+    /** Says why this song can't be played now, and what can. */
+    fun refuse(song: Song) = when {
+        offline && stock.isEmpty() -> said = "You're offline, and “${song.name}” isn't on this phone."
+        offline -> say("You're offline, and “${song.name}” isn't on this phone.", "Play what is") { player.play(stock, 0, "On this phone") }
+        account == null -> tell(CONNECT)
+        else -> said = "Spotify doesn't have this song."
+    }
 
     /** What the user has set, for a file that they keep. */
     fun taken(): JSONObject = JSONObject().put("kelpline", 1).put("look", (colours ?: paint.to).look)

@@ -176,6 +176,10 @@ fn answer(what: &str, with: &With) -> Answer {
     let own = [
         "picks", "kept", "heard", "keep", "keeps", "drop", "library", "take_in",
     ];
+    // Which playlists on this phone have a song.
+    if what == "holding" {
+        return holding(open, with.text("uri"));
+    }
     if account.is_some() && own.contains(&what) {
         return catalogue(open, what, with);
     }
@@ -532,6 +536,25 @@ fn catalogue(source: &Source, what: &str, with: &With) -> Answer {
         }
         _ => library(source, what, with),
     }
+}
+
+fn holding(open: &Source, uri: &str) -> Answer {
+    let lists = open.playlists().map_err(said)?.items;
+    let has = |list: &&Card| {
+        let mut from = 0;
+        while let Ok(page) = open.playlist_tracks(&list.uri, from) {
+            if page.items.iter().any(|song| song.uri == uri) {
+                return true;
+            }
+            if page.taken == 0 {
+                break;
+            }
+            from += page.taken;
+        }
+        false
+    };
+    let own = lists.iter().filter(|l| l.uri.starts_with("open:playlist:"));
+    Ok(own.filter(has).map(|l| l.uri.as_str()).collect())
 }
 
 /// The song that a line of a pasted list means, and whether that is certain.

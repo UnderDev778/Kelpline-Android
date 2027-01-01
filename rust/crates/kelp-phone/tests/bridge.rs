@@ -39,6 +39,8 @@ fn the_library_keeps_songs_and_playlists() {
     get("add", json!({ "uri": list["uri"], "song": song }));
     let songs = get("playlist", json!({ "uri": list["uri"], "from": 0 }));
     assert_eq!(songs["items"][0]["artists"][0]["name"], "Mara Venn");
+    assert_eq!(get("holding", json!({ "uri": "file:1" })), json!([list["uri"]]));
+    assert_eq!(get("holding", json!({ "uri": "file:2" })), json!([]));
     get("remove", json!({ "uri": list["uri"], "song": "file:1" }));
     assert_eq!(
         get("playlist", json!({ "uri": list["uri"], "from": 0 }))["total"],

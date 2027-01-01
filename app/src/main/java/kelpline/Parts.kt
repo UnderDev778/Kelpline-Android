@@ -165,7 +165,7 @@ fun SongRow(song: Song, modifier: Modifier = Modifier, list: String? = null, num
         modifier.fillMaxWidth().padding(horizontal = 8.dp)
             .press(shape, held = { app.menu = song to list }) {
                 if (app.player.canPlay(song)) pressed()
-                else app.tell(if (app.account == null) CONNECT else "Spotify doesn't have this song.")
+                else app.refuse(song)
             }.drawBehind {
                 if (paint.lines) drawRect(paint.rule, Offset(10.dp.toPx(), size.height - 1.dp.toPx()), Size(size.width - 20.dp.toPx(), 1.dp.toPx()))
             }.padding(horizontal = 10.dp, vertical = if (paint.slim) 5.dp else if (paint.roomy) 12.dp else 8.dp),
@@ -178,11 +178,27 @@ fun SongRow(song: Song, modifier: Modifier = Modifier, list: String? = null, num
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Words(song.name, Modifier.weight(1f, fill = false), 16, 600, color = { (if (on) paint.accent else paint.text).copy(alpha = faint) })
                 if (song.explicit) Explicit()
+                // It also plays without internet.
+                if (!song.isKept && app.here(song) != null) Glyph(Icons.save, Modifier.padding(start = 6.dp).semantics { contentDescription = "On this phone" }, 15.dp) { paint.accent }
             }
             Words(song.by, size = 14, color = { paint.muted.copy(alpha = faint) })
         }
         if (song.ms > 0) Words(clock(song.ms), Modifier.padding(horizontal = 6.dp), 13, color = { paint.muted })
         IconButton(Icons.dots, "More about ${song.name}", side = 40.dp, glyph = 20.dp, color = { paint.muted }) { app.menu = song to list }
+    }
+}
+
+/** The place of a song that is still on its way from Spotify. It is as tall as the song will be. */
+@Composable
+fun Blank() {
+    val paint = LocalPaint.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = if (paint.slim) 5.dp else if (paint.roomy) 12.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(if (paint.slim) 40.dp else if (paint.roomy) 58.dp else 48.dp).clip(paint.round(9)).drawBehind { drawRect(paint.raised) })
+        Box(Modifier.padding(start = 12.dp).height(34.dp).width(190.dp).drawBehind {
+            val round = CornerRadius(5.dp.toPx())
+            drawRoundRect(paint.wash(0.09f), Offset(0f, 2.dp.toPx()), Size(size.width, 12.dp.toPx()), round)
+            drawRoundRect(paint.wash(0.06f), Offset(0f, 21.dp.toPx()), Size(size.width * 0.6f, 10.dp.toPx()), round)
+        })
     }
 }
 

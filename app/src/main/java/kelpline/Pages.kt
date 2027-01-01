@@ -71,6 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.text.Normalizer
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -113,6 +116,7 @@ fun rememberMay(permission: String?): May {
     var asked by remember { mutableLongStateOf(0) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
         given = yes
+        if (yes) app.refresh()
         // Once it was refused twice, Android answers at once and shows nothing any more.
         if (!yes && SystemClock.elapsedRealtime() - asked < 400) {
             app.said = "Android doesn't ask again. Allow it here, under Permissions."
@@ -151,7 +155,7 @@ fun Page(place: Place) = when (place) {
     Place.Search -> Search()
     Place.Library -> Library()
     Place.Look -> LookPage()
-    Place.Liked -> Songs("Liked songs", null) { Core.thing("liked", "from" to it) }
+    Place.Liked -> Songs("Liked songs", null) { Shelf.thing("liked", "from" to it) }
     Place.Account -> AccountPage()
     Place.Devices -> DevicesPage()
     Place.Sound -> SoundPage()
@@ -162,7 +166,7 @@ fun Page(place: Place) = when (place) {
     Place.Free -> FreePage()
     is Place.Release -> ReleasePage(place.tile)
     Place.Files -> Files()
-    is Place.Playlist -> Songs(place.tile.name, place.tile) { Core.thing("playlist", "uri" to place.tile.uri, "from" to it) }
+    is Place.Playlist -> Songs(place.tile.name, place.tile) { Shelf.thing("playlist", "uri" to place.tile.uri, "from" to it) }
     is Place.Album -> AlbumPage(place.tile)
     is Place.Artist -> ArtistPage(place.tile)
 }
@@ -185,6 +189,7 @@ private fun Home() {
         val updates = app.updates
         if (updates.fresh != null) item { FreshCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
         if (updates.new != null && updates.later != updates.new?.number) item { UpdateCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), later = true) }
+        if (app.offline) offline(app.stock)
         shelf("Heard lately", home.heard.distinctBy { it.uri }.take(14))
         if (home.often.isNotEmpty()) {
             item { Title("Your most played songs this month") }
@@ -200,12 +205,35 @@ private fun Home() {
         tiles("Artists", home.artists)
         if (app.looking) item { Note("Looking for music that you may like…") }
         if (app.freeAccount) item { AccountCard(Modifier.padding(16.dp)) }
-        app.accountProblem?.takeIf { app.account == null && (app.code.isNotEmpty() || app.checking) }?.let { problem -> item { Note(problem) } }
-        app.homeProblem?.let { problem ->
+        app.accountProblem?.takeIf { !app.offline && app.account == null && (app.code.isNotEmpty() || app.checking) }?.let { problem -> item { Note(problem) } }
+        app.homeProblem?.takeIf { !app.offline }?.let { problem ->
             item { Note(problem) }
             item { Box(Modifier.fillMaxWidth(), Alignment.Center) { TextButton("Try again") { app.load() } } }
         }
     }
+}
+
+/** What plays without internet, on top of the home page. */
+private fun LazyListScope.offline(songs: List<Song>) {
+    item("offline") {
+        val app = App.it
+        val paint = LocalPaint.current
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().glass(paint).padding(18.dp), Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Icons.save) { paint.accent }
+                Words("You're offline", Modifier.padding(start = 12.dp), 17, 700)
+            }
+            Words(
+                if (songs.isEmpty()) "Nothing is on this phone yet. With internet you can get songs under Downloads, and then they play anywhere." else "The music on this phone plays anyway.",
+                size = 14, lines = 4, color = { paint.muted },
+            )
+            if (songs.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { PlayButtons(songs, "On this phone") }
+            else TextButton("Downloads") { app.go(Place.Downloads) }
+        }
+    }
+    if (songs.isEmpty()) return
+    item { Title("On this phone") }
+    item { Chart(songs.take(40), "On this phone") }
 }
 
 /** How large covers are in a row of them. */
@@ -218,7 +246,9 @@ private fun LazyListScope.shelf(title: String, songs: List<Song>) {
             Title(title)
             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 itemsIndexed(songs, { i, song -> "$i ${song.uri}" }) { i, song ->
-                    TileView(Tile(song.uri, song.name, song.by, image = song.image), wide()) { App.it.player.play(songs, i, title) }
+                    TileView(Tile(song.uri, song.name, song.by, image = song.image), wide()) {
+                        if (App.it.player.canPlay(song)) App.it.player.play(songs, i, title) else App.it.refuse(song)
+                    }
                 }
             }
         }
@@ -367,7 +397,8 @@ fun SearchField(text: String, hint: String, change: (String) -> Unit) {
 private fun Library() {
     val app = App.it
     var naming by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize().testTag("library"), contentPadding = room()) {
+    val place = rememberLazyListState()
+    Gripped(place, app.playlists.size, if (naming) 5 else 4) { LazyColumn(Modifier.fillMaxSize().testTag("library"), place, contentPadding = room()) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Title("Library", Modifier.weight(1f), 28)
@@ -396,7 +427,7 @@ private fun Library() {
                 }
             }
         }
-    }
+    } }
 }
 
 @Composable
@@ -454,16 +485,27 @@ private class SongPages(var version: Int, val read: suspend (Int) -> JSONObject)
     var problem by mutableStateOf<String?>(null)
     private var taken by mutableIntStateOf(0)
     private val turn = Mutex()
+    /** How many come in one part, once that is known. */
+    private var step = 0
     val whole get() = total.let { it != null && taken >= it }
+    /** How many songs there are, also those that aren't here yet. */
+    val all get() = if (whole) songs.size else maxOf(songs.size, (total ?: 0) - taken + songs.size)
 
-    suspend fun more() = turn.withLock {
+    /** Reads on. Whoever pulls the list far down gets a few parts at once. */
+    suspend fun more(parts: Int = 1) = turn.withLock {
         if (whole) return@withLock
         try {
-            val page = read(taken)
-            val new = page.songs("items")
-            taken += page.getInt("taken")
-            total = if (page.getInt("taken") == 0) taken else page.getInt("total")
-            songs = songs + new
+            val starts = if (step == 0) listOf(taken) else List(parts) { taken + it * step }.filter { it == taken || it < (total ?: 0) }
+            val pages = coroutineScope { starts.map { at -> async { read(at) } }.awaitAll() }
+            for (page in pages) {
+                val came = page.getInt("taken")
+                taken += came
+                total = if (came == 0) taken else page.getInt("total")
+                songs = songs + page.songs("items")
+                if (step == 0) step = came
+                // The ones after a shorter one begin at the wrong place.
+                if (came != step) break
+            }
             problem = null
         } catch (e: Core.Problem) {
             problem = e.message
@@ -513,7 +555,11 @@ private fun Songs(name: String, tile: Tile?, empty: String? = null, read: suspen
     LaunchedEffect(list, app.version) { list.bring(app.version) }
     // More is read before the end is in sight, and all of it for sorting and finding.
     val near by remember(list) { derivedStateOf { (place.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) > list.songs.size - 25 } }
-    LaunchedEffect(list, near, list.songs.size) { if (near && list.songs.isNotEmpty() && list.problem == null) list.more() }
+    LaunchedEffect(list, near, list.songs.size) {
+        if (!near || list.songs.isEmpty() || list.problem != null) return@LaunchedEffect
+        val last = place.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        list.more(if (last > list.songs.size + 40) 4 else 1)
+    }
     LaunchedEffect(list, order, finding, list.whole) { if (order != Order.Own || finding) while (!list.whole && list.problem == null) list.more() }
     val shown = remember(list.songs, order, text, finding) {
         val found = if (finding && text.isNotBlank()) list.songs.filter { song -> "${song.name} ${song.by} ${song.album?.name}".contains(text.trim(), ignoreCase = true) } else list.songs
@@ -527,7 +573,9 @@ private fun Songs(name: String, tile: Tile?, empty: String? = null, read: suspen
     }
     val own = tile?.uri?.startsWith("open:") == true
     val mine = own || tile != null && app.account != null
-    LazyColumn(Modifier.fillMaxSize().testTag("songs"), place, contentPadding = room()) {
+    // Those that aren't here yet have their place already, so that one can go there.
+    val blank = if (order == Order.Own && !(finding && text.isNotBlank()) && list.problem == null) list.all - list.songs.size else 0
+    Gripped(place, shown.size + blank, if (finding) 2 else 1) { LazyColumn(Modifier.fillMaxSize().testTag("songs"), place, contentPadding = room()) {
         item("head") {
             Head(name, list.total?.let(::countOf).orEmpty(), tile?.image ?: list.songs.firstOrNull()?.image, false) {
                 PlayButtons(shown, name)
@@ -541,7 +589,8 @@ private fun Songs(name: String, tile: Tile?, empty: String? = null, read: suspen
             }
         }
         if (finding) item("find") { Finder(text) { text = it } }
-        list.problem?.let { problem ->
+        // It stands where the rest of the songs would be.
+        fun trouble() = list.problem?.let { problem ->
             item {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Note(problem)
@@ -556,9 +605,12 @@ private fun Songs(name: String, tile: Tile?, empty: String? = null, read: suspen
                 }
             }
         }
-        if (list.total == 0) item { Note(empty ?: if (tile == null) "Press the heart on a song, and it will be here." else "Hold a song anywhere to add it to this playlist.") }
+        if (list.songs.isEmpty()) trouble()
+        if (list.total == 0) item { Note(empty ?: if (tile == null) "Press the plus on a song, and it will be here." else "Hold a song anywhere to add it to this playlist.") }
         itemsIndexed(shown) { i, song -> SongRow(song, list = tile?.uri?.takeIf { mine }) { app.player.play(shown, i, name) } }
-    }
+        items(blank) { Blank() }
+        if (list.songs.isNotEmpty()) trouble()
+    } }
 }
 
 @Composable
@@ -624,7 +676,7 @@ private suspend fun allOf(album: String, first: JSONObject): List<Song> {
     val all = first.songs("items").toMutableList()
     var taken = first.optInt("taken", all.size)
     while (taken < first.optInt("total", all.size)) {
-        val more = Core.thing("album_more", "uri" to album, "from" to taken)
+        val more = Shelf.thing("album_more", "uri" to album, "from" to taken)
         if (more.optInt("taken") == 0) break
         all += more.songs("items")
         taken += more.getInt("taken")
@@ -635,7 +687,7 @@ private suspend fun allOf(album: String, first: JSONObject): List<Song> {
 @Composable
 private fun AlbumPage(tile: Tile) {
     val app = App.it
-    val album by load(tile.uri) { Core.thing("album", "uri" to tile.uri).run { AlbumData(tileOf(getJSONObject("card")), allOf(tile.uri, getJSONObject("songs"))) } }
+    val album by load(tile.uri) { Shelf.thing("album", "uri" to tile.uri).run { AlbumData(tileOf(getJSONObject("card")), allOf(tile.uri, getJSONObject("songs"))) } }
     val kept by produceState(false, app.version) { value = runCatching { Core.call("keeps", "uri" to tile.uri) as Boolean }.getOrDefault(false) }
     LazyColumn(Modifier.fillMaxSize().testTag("album"), contentPadding = room()) {
         val now = album
@@ -660,7 +712,7 @@ private class ArtistData(val card: Tile, val songs: List<Song>, val albums: List
 private fun ArtistPage(tile: Tile) {
     val app = App.it
     val artist by load(tile.uri) {
-        Core.thing("artist", "uri" to tile.uri).run { ArtistData(tileOf(getJSONObject("card")), songs("songs"), tiles("albums"), tiles("singles")) }
+        Shelf.thing("artist", "uri" to tile.uri).run { ArtistData(tileOf(getJSONObject("card")), songs("songs"), tiles("albums"), tiles("singles")) }
     }
     LazyColumn(Modifier.fillMaxSize().testTag("artist"), contentPadding = room()) {
         val now = artist

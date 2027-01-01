@@ -23,6 +23,8 @@
 | `Fade.kt` | Quiet for a moment around a skip, so that nothing ticks |
 | `Sound.kt` | Equaliser and extra volume, through Android's own sound effects |
 | `Downloads.kt` | Songs that are saved on the phone |
+| `Shelf.kt` | What was read from the account, for the times without internet |
+| `Keep.kt`, `Grip.kt` | The plus with all the places for a song, and the handle beside long lists |
 | `Updates.kt` | Newer versions: finding, downloading and installing them |
 | `Backup.kt` | Everything in one file, the same as in the Windows app |
 | `Widget.kt` | The song on the home screen |

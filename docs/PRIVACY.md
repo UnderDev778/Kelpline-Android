@@ -9,6 +9,7 @@ Kelpline has no server, no account of its own, no ads and no statistics. Nothing
 | The client ID and the sign-in from Spotify | Locked with a key in Android's key store. It is never part of a backup |
 | Look, equaliser and other settings, what was heard here, the queue, what you looked for lately, and what you keep without Spotify | The app's own folder, and your backup if Android makes one |
 | Covers, up to 60 MB | The app's cache |
+| The names in your playlists and liked songs, for the times without internet | The app's own folder, never in a backup. They go when you log out, or after 60 days |
 | Songs that you download or copy from your PC | The phone's Music folder, in one of their own. They stay when Kelpline is removed |
 | What Spotify's player keeps for itself | The app's own folder, never in a backup |
 

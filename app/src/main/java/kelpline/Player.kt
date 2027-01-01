@@ -207,7 +207,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     fun play(list: List<Song>, index: Int, name: String) {
         val chosen = list.getOrNull(index)?.takeIf(::canPlay)
         val songs = list.filter { canPlay(it) && (it === chosen || App.it.wanted(it)) }
-        val first = chosen ?: songs.firstOrNull() ?: return
+        val first = chosen ?: songs.firstOrNull() ?: return list.getOrNull(index)?.let(App.it::refuse) ?: Unit
         plain = songs
         from = name
         added = 0
@@ -425,7 +425,16 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     private fun isKnown(song: Song) = song.isFile || song.playable && song.uri.startsWith("spotify:track:")
 
     /** With an account, a song that isn't known yet can be looked up. */
-    fun canPlay(song: Song) = isKnown(song) || App.it.account != null && (song.uri !in found || found[song.uri] != null)
+    fun canPlay(song: Song) = App.it.here(song) != null ||
+        !App.it.offline && (isKnown(song) || App.it.account != null && (song.uri !in found || found[song.uri] != null))
+
+    /** The file to play instead of this song: without internet, without an account that can play it, and for what was downloaded. */
+    private fun fromHere(song: Song): Song? {
+        val spotify = App.it.account != null && !App.it.freeAccount && !App.it.offline && !song.isFile && song.playable
+        val file = if (song.isKept || spotify) null else App.it.here(song)
+        // The names and the cover that the user knows it by stay.
+        return file?.copy(name = song.name, artists = song.artists, album = song.album, image = song.image ?: file.image, small = song.small ?: file.small)
+    }
 
     /** The song as Spotify has it, or nothing if it doesn't. */
     suspend fun lookUp(song: Song): Song? {
@@ -459,6 +468,12 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     private fun start(ms: Long = 0) {
         wake()
         var now = queue.getOrNull(at) ?: return
+        // All of them are looked at, so that files that follow each other have no gap between them.
+        if (fromHere(now) != null) {
+            queue = queue.map { fromHere(it) ?: it }
+            now = queue[at]
+        }
+        if (App.it.offline && !now.isKept) return miss(now)
         // What plays until now goes silent while the next one is got ready.
         seeking?.cancel()
         val quiet = fade.takeIf { playing && away == null }?.let { old -> scope.launch { old.out() } }
@@ -536,6 +551,25 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
                 if (begin === currentCoroutineContext()[Job]) starting = false
             }
         }
+    }
+
+    /** Without internet only what is on this phone can play, so it goes on with the next one that is. */
+    private fun miss(song: Song) {
+        val next = (at + 1..queue.lastIndex).firstOrNull { App.it.here(queue[it]) != null }
+        if (next != null) {
+            at = next
+            return start()
+        }
+        begin?.cancel()
+        files?.pause()
+        voice.pause()
+        this.song = song
+        length = song.ms
+        mark(0)
+        playing = false
+        starting = false
+        loaded = false
+        App.it.refuse(song)
     }
 
     /** The files that follow each other from here, so that there is no gap between them. */
@@ -666,7 +700,6 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     }
 
     private fun same(a: Song, b: Song): Boolean {
-        fun plain(name: String) = name.lowercase().substringBefore(" (").substringBefore(" - ").filter { it.isLetterOrDigit() }
         return a.uri == b.uri || plain(a.name) == plain(b.name) && plain(a.name).isNotEmpty()
     }
 

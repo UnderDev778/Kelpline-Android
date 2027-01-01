@@ -186,7 +186,7 @@ fun Mini(modifier: Modifier = Modifier, open: () -> Unit) {
                 line(paint, if (player.length > 0) place.value / player.length.toFloat() else 0f, 3.dp.toPx(), 0f)
             })
         }
-        if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
+        PlusButton(song)
         IconButton(if (player.playing) Icons.pause else Icons.play, if (player.playing) "Pause" else "Play") { player.toggle() }
     }
 }
@@ -205,7 +205,7 @@ fun NowPage(curtain: Curtain) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val song = player.song
     val shown by remember { derivedStateOf { curtain.part.value > 0.001f } }
     if (song == null || !shown) return@BoxWithConstraints
-    BackHandler(app.menu == null && app.visit == null) { if (side != Side.Cover) side = Side.Cover else scope.launch { curtain.close() } }
+    BackHandler(app.menu == null && app.visit == null && app.keeping == null) { if (side != Side.Cover) side = Side.Cover else scope.launch { curtain.close() } }
     Column(
         Modifier.fillMaxSize().graphicsLayer {
             translationY = tall * (1f - curtain.part.value)
@@ -251,7 +251,7 @@ private fun Controls(song: Song, curtain: Curtain, side: Side, change: (Side) ->
                 Words(song.name, size = 25, weight = 800, glides = true)
                 Words(song.by, size = 17, glides = true, color = { paint.muted })
             }
-            if (app.canLike(song)) IconButton(if (app.loved) Icons.heartFull else Icons.heart, if (app.loved) "Take it out of Liked songs" else "Like it", side = 52.dp, glyph = 27.dp, color = { if (app.loved) paint.accent else paint.text }) { app.like(song, !app.loved) }
+            PlusButton(song, side = 52.dp, glyph = 30.dp)
         }
         SeekLine(player)
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {

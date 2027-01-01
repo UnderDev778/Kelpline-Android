@@ -205,16 +205,18 @@ fun AccountCard(modifier: Modifier = Modifier, ways: Boolean = true) {
         val person = app.account
         Row(verticalAlignment = Alignment.CenterVertically) {
             Glyph(if (person != null) Icons.check else Icons.link) { paint.accent }
-            Words(person?.let { "Connected as ${it.name}" } ?: if (app.connecting) "Connecting…" else "Your Spotify account", Modifier.padding(start = 12.dp), 17, 700)
+            Words(person?.let { "Connected as ${it.name}" } ?: if (app.absent) "You're offline" else if (app.connecting) "Connecting…" else "Your Spotify account", Modifier.padding(start = 12.dp), 17, 700)
         }
         Words(
             when {
                 person != null && app.freeAccount -> "This account is Free. On phones, Spotify only lets Premium accounts play in other apps, so your playlists are here but can't be played. Kelpline for Windows plays them with a Free account as well, and your own files play here anyway."
+                app.absent -> "Your account is connected again as soon as there is internet. Until then you see your lists as they were, and what is on this phone plays."
                 person != null -> "Your playlists, liked songs and everything you play come from your account. The music plays in Kelpline itself."
                 else -> "Log in once, and your playlists and liked songs are here and play in Kelpline itself. On phones, Spotify only allows this with Premium. Kelpline for Windows works with Free accounts too."
             },
             size = 14, lines = 7, color = { if (app.freeAccount) paint.text else paint.muted },
         )
+        if (app.absent) return@Column
         if (person != null) TextButton("Log out", icon = Icons.leave) { app.leave() }
         else if (app.connecting) TextButton("Stop") { app.giveUp() }
         else TextButton("Log in with Spotify", Modifier.fillMaxWidth(), main = true) { app.logIn() }

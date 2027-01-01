@@ -52,6 +52,8 @@ object Icons {
     val heartFull = Icon("M10 16.5L3.8 10.2a3.8 3.8 0 0 1 5.4-5.4l.8.9.8-.9a3.8 3.8 0 0 1 5.4 5.4z", filled = true)
     val dots = Icon("M4.5 10h.01M10 10h.01M15.5 10h.01", width = 2.4f, round = true)
     val add = Icon("M10 4.5v11M4.5 10h11")
+    val plus = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 6.8v6.4M6.8 10h6.4")
+    val kept = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM6.9 10.2l2.2 2.2 4.1-4.4")
     val person = Icon("M10 3.5a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM4 16.5c.6-3 3-4.4 6-4.4s5.4 1.4 6 4.4")
     val disc = Icon("M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 8.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z")
     val link = Icon("M8.5 11.5l3-3M9 6l1.8-1.8a3.5 3.5 0 0 1 5 5L14 11M11 14l-1.8 1.8a3.5 3.5 0 0 1-5-5L6 9")

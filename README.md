@@ -26,8 +26,12 @@ The pictures are of version 0.1.0. Newer ones have more looks and other settings
 - **Loud.** An equaliser whose line you pull with your finger, ready-made sounds, sounds of your
   own, and extra volume.
 - **Your own files** play as well, without any account.
+- **Long playlists.** Pull the handle beside the list, and it says where you are: 312 of 1000.
+- **One plus for everything.** It shows all your playlists and Liked songs, and where a song is
+  already.
 - **Without internet.** Keep your own files in Kelpline, copy songs from your PC over your Wi-Fi,
-  and download music that its makers give away. Songs from Spotify are protected and can't be
+  and download music that its makers give away. When you're offline your lists are still there,
+  and every song plays that you also have as a file. Songs from Spotify are protected and can't be
   saved.
 - **Goes on where you stopped.** The queue and the place in the song are still there when you open
   it again. Songs in the queue can be moved, and a widget for the home screen has the buttons.
