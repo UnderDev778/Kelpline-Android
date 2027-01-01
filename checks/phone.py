@@ -12,7 +12,7 @@ from pathlib import Path
 APP = "io.github.underdev778.kelpline"
 PICTURES = Path(__file__).parent / "pictures"
 # Songs to be looked at, and the look that each is shown in.
-LOOKS = [("stereo", "stereo love edward maya", ""), ("loveli", "love for you loveli lori", "Turntable"), ("music", "dont stop the music rihanna", "Observatory"), ("teeth", "teeth blair", "Outrun")]
+LOOKS = [("stereo", "stereo love edward maya", ""), ("loveli", "love for you loveli lori", "Turntable"), ("lost", "the lost soul down nbsplv", "Observatory"), ("ecstacy", "ecstacy slowed suicidal idol", "Outrun")]
 wrong = []
 TALL = 2400
 
@@ -124,11 +124,19 @@ def put_keyboard_away():
 
 
 def scroll_to(text, most=14):
-    """Brings something above the bars at the bottom, where it can be pressed."""
-    for _ in range(most):
-        if any(said == text and y < TALL * 0.72 for said, _, y in seen()):
-            return True
-        swipe(540, int(TALL * 0.62), 540, int(TALL * 0.40), 400)
+    """Brings something above the bars at the bottom, where it can be pressed. A page is still
+    where it was left, so what comes before that is looked through first."""
+    for up in (True, False):
+        before = None
+        for _ in range(most):
+            now = seen()
+            if any(said == text and TALL * 0.05 < y < TALL * 0.72 for said, _, y in now):
+                return True
+            if now == before:
+                break
+            before = now
+            low, high = int(TALL * 0.62), int(TALL * (0.20 if up else 0.40))
+            swipe(540, high if up else low, 540, low if up else high, 400)
     return False
 
 
@@ -137,6 +145,7 @@ def look_for(text):
     if "Empty the search" in words():
         press("Empty the search")
     press("What do you want to hear?")
+    until("the keyboard comes", lambda: "mInputShown=true" in shell("dumpsys input_method"))
     type_in(text)
     until(f"“{text}” is typed", lambda: sees(text))
     put_keyboard_away()
@@ -239,6 +248,12 @@ def main(apk):
     check("it knows its version", sees("Kelpline 5.") or swipe(540, 1700, 540, 700) or sees("Kelpline 5."), words()[:30])
 
     # Real songs, as they look. Without an account they can't play, but everything else is there.
+    # It starts from nothing again, as the made-up files are no sight for pictures.
+    shell(f"pm clear {APP}; rm -f /sdcard/Music/*.mp3; am start -W -n {APP}/kelpline.MainActivity")
+    until("without its data it begins anew", lambda: sees("Log in with Spotify"))
+    swipe(540, 1800, 540, 700)
+    press("Start listening")
+    until("the suggestions are there again", lambda: sees("Popular where you are") or sees("You may like"), 60)
     for name, text, look in LOOKS:
         look_for(text)
         until(f"“{text}” is found", lambda: sees("More about "), 30)
@@ -267,15 +282,20 @@ def main(apk):
             press("Up next")
             time.sleep(1)
             picture("next")
-            press("Up next")
+            press("Up next", last=True)
             press("Add it to", last=True)
-            until("the plus has the playlist", lambda: sees("Road trip"))
+            press("New playlist")
+            type_in("Tuff ass playlist")
+            press("Create")
+            put_keyboard_away()
+            until("the plus has the new playlist", lambda: sees("Tuff ass playlist"))
             picture("plus")
             shell("input keyevent 4")
             time.sleep(1)
         press("Close the song")
         if name == "stereo":
             press("Settings")
+            scroll_to("Equaliser and volume")
             press("Equaliser and volume")
             scroll_to("Bass boost")
             press("Bass boost")

@@ -65,6 +65,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -370,6 +372,9 @@ private fun Searched(text: String, pressed: () -> Unit) {
     }
 }
 
+/** What an empty field is for, for those who have the screen read to them. */
+private fun Modifier.says(hint: String, text: String) = semantics { if (text.isEmpty()) contentDescription = hint }
+
 @Composable
 fun SearchField(text: String, hint: String, change: (String) -> Unit) {
     val paint = LocalPaint.current
@@ -382,7 +387,7 @@ fun SearchField(text: String, hint: String, change: (String) -> Unit) {
         Box(Modifier.weight(1f).padding(horizontal = 12.dp), Alignment.CenterStart) {
             if (text.isEmpty()) Words(hint, size = 17, color = { paint.muted })
             BasicTextField(
-                text, change, Modifier.fillMaxWidth().testTag("field"), singleLine = true,
+                text, change, Modifier.fillMaxWidth().says(hint, text).testTag("field"), singleLine = true,
                 textStyle = TextStyle(color = paint.text, fontSize = 17.sp, fontFamily = Sofia, fontWeight = FontWeight.SemiBold),
                 cursorBrush = SolidColor(paint.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -469,7 +474,7 @@ fun NameField(hint: String, button: String, ready: Boolean = false, done: (Strin
         Box(Modifier.weight(1f).height(48.dp).glass(paint, 18.dp, 0.09f).padding(horizontal = 16.dp), Alignment.CenterStart) {
             if (name.isEmpty()) Words(hint, size = 16, color = { paint.muted })
             BasicTextField(
-                name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus).testTag("name"), singleLine = true, cursorBrush = SolidColor(paint.accent),
+                name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus).says(hint, name).testTag("name"), singleLine = true, cursorBrush = SolidColor(paint.accent),
                 textStyle = TextStyle(color = paint.text, fontSize = 16.sp, fontFamily = Sofia),
                 keyboardActions = KeyboardActions(onDone = { go() }),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
