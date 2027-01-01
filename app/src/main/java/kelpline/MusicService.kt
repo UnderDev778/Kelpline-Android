@@ -230,7 +230,12 @@ class MusicService : MediaSessionService() {
 /** How long the next press of a headset's button may take, in milliseconds. */
 private const val BETWEEN = 320L
 
+/**
+ * A song as Android's own player and lock screen know it. They get the cover from inside of a
+ * file by themselves. The address of an album on this phone is none of their business: for one
+ * without a cover the status bar of Android 11 ends with an error, again and again.
+ */
 fun itemOf(song: Song): MediaItem = MediaItem.Builder().setMediaId(song.uri).setMediaMetadata(
     MediaMetadata.Builder().setTitle(song.name).setArtist(song.by).setAlbumTitle(song.album?.name)
-        .setArtworkUri(song.image?.let(Uri::parse)).setIsPlayable(true).setIsBrowsable(false).build()
+        .setArtworkUri(song.image?.takeIf { it.startsWith("http") }?.let(Uri::parse)).setIsPlayable(true).setIsBrowsable(false).build()
 ).build()

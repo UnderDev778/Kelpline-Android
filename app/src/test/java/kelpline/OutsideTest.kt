@@ -107,6 +107,13 @@ class OutsideTest : Opened() {
         for (wrong in listOf("", "{}", "[1]", "no")) assertTrue(bring(wrong)!!.startsWith("Problem: This isn't"))
     }
 
+    @Test fun androidOnlyGetsCoversThatItCanOpen() {
+        val file = songs[0].copy(image = "content://media/external/audio/albums/7")
+        assertNull(itemOf(file).mediaMetadata.artworkUri)
+        assertEquals(file.name, itemOf(file).mediaMetadata.title)
+        assertEquals("https://i.scdn.co/image/x", itemOf(file.copy(image = "https://i.scdn.co/image/x")).mediaMetadata.artworkUri.toString())
+    }
+
     @Test fun theWidgetShowsTheSongThatIsOn() {
         val manager = shadowOf(AppWidgetManager.getInstance(app))
         val id = manager.createWidget(Widget::class.java, R.layout.widget)

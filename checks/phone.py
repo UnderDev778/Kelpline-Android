@@ -14,6 +14,7 @@ PICTURES = Path(__file__).parent / "pictures"
 # Songs to be looked at, and the look that each is shown in.
 LOOKS = [("stereo", "stereo love edward maya", ""), ("loveli", "love for you loveli lori", "Turntable"), ("music", "dont stop the music rihanna", "Observatory"), ("teeth", "teeth blair", "Outrun")]
 wrong = []
+TALL = 2400
 
 
 def adb(*what, ok=True, raw=False):
@@ -112,6 +113,25 @@ def type_in(text):
         time.sleep(0.6)
 
 
+def put_keyboard_away():
+    """It lies over the bar with the tabs, and whoever presses there would type."""
+    for _ in range(5):
+        if "mInputShown=true" not in shell("dumpsys input_method"):
+            return
+        shell("input keyevent 4")
+        time.sleep(1)
+    check("the keyboard goes away", False)
+
+
+def scroll_to(text, most=14):
+    """Brings something above the bars at the bottom, where it can be pressed."""
+    for _ in range(most):
+        if any(said == text and y < TALL * 0.72 for said, _, y in seen()):
+            return True
+        swipe(540, int(TALL * 0.62), 540, int(TALL * 0.40), 400)
+    return False
+
+
 def look_for(text):
     press("Search")
     if "Empty the search" in words():
@@ -119,8 +139,7 @@ def look_for(text):
     press("What do you want to hear?")
     type_in(text)
     until(f"“{text}” is typed", lambda: sees(text))
-    shell("input keyevent 66")
-    time.sleep(1)
+    put_keyboard_away()
 
 
 def songs():
@@ -145,6 +164,8 @@ def main(apk):
     for what in ("enter", "clock -e hhmm 0941", "battery -e level 100 -e plugged false", "network -e wifi show -e level 4", "notifications -e visible false"):
         shell(f"am broadcast -a com.android.systemui.demo -e command {what}")
     songs()
+    global TALL
+    TALL = int(re.findall(r"\d+x(\d+)", shell("wm size"))[-1])
     began = time.time()
     print(shell(f"am start -W -n {APP}/kelpline.MainActivity"))
     until("the welcome is there", lambda: sees("Log in with Spotify"))
@@ -191,6 +212,7 @@ def main(apk):
     press("New playlist")
     type_in("Road trip")
     press("Create")
+    put_keyboard_away()
     until("a playlist is made right there", lambda: sees("Road trip"))
     shell("input keyevent 4; input keyevent 4")
     time.sleep(1)
@@ -209,10 +231,7 @@ def main(apk):
     # Every page of the settings.
     for page in ("Equaliser and volume", "Playing", "Lyrics", "Themes", "Colours", "Background", "The song and its bar", "Panels, lists and text", "Your looks", "Save everything", "About and updates"):
         press("Settings")
-        for _ in range(6):
-            if any(said == page for said in words()):
-                break
-            swipe(540, 1700, 540, 900)
+        scroll_to(page)
         press(page)
         time.sleep(1.5)
         check(f"“{page}” opens", sees("Back"), words()[:10])
@@ -233,12 +252,10 @@ def main(apk):
         time.sleep(6)
         if look:
             press("Settings")
+            scroll_to("Themes")
             press("Themes")
             time.sleep(1.5)
-            for _ in range(12):
-                if any(said == f"Look {look}" for said in words()):
-                    break
-                swipe(540, 1500, 540, 900)
+            scroll_to(f"Look {look}")
             press(f"Look {look}")
         press("Home")
         time.sleep(2)
@@ -260,6 +277,7 @@ def main(apk):
         if name == "stereo":
             press("Settings")
             press("Equaliser and volume")
+            scroll_to("Bass boost")
             press("Bass boost")
             time.sleep(1)
             picture("sound")
@@ -272,6 +290,7 @@ def main(apk):
 
     log = adb("logcat", "-d", "-b", "crash")
     check("nothing crashed", APP not in log, log[-3000:])
+    check("nor did the phone's own status bar", "com.android.systemui" not in log, log[:1500])
     print(shell(f"dumpsys meminfo {APP} | grep -E 'TOTAL PSS|TOTAL:'"))
     print(f"{len(wrong)} wrong" + "".join(f"\n  {w}" for w in wrong))
     return bool(wrong)
