@@ -57,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
@@ -407,7 +409,7 @@ private fun Library() {
             }
         }
         if (naming) item {
-            NameField("Name of the playlist", "Create") { name ->
+            NameField("Name of the playlist", "Create", ready = true) { name ->
                 naming = false
                 app.change { app.open(tileOf(Core.thing("create", "name" to name))) }
             }
@@ -450,11 +452,14 @@ fun Entry(icon: Icon, name: String, detail: String, pressed: () -> Unit) {
     }
 }
 
+/** A place for a name. Where somebody has just asked for it, it is `ready` to be typed into. */
 @Composable
-fun NameField(hint: String, button: String, done: (String) -> Unit) {
+fun NameField(hint: String, button: String, ready: Boolean = false, done: (String) -> Unit) {
     val paint = LocalPaint.current
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(ready) { if (ready) focus.requestFocus() }
     var name by remember { mutableStateOf("") }
-    val ready = {
+    val go = {
         if (name.isNotBlank()) {
             done(name.trim())
             name = ""
@@ -464,13 +469,13 @@ fun NameField(hint: String, button: String, done: (String) -> Unit) {
         Box(Modifier.weight(1f).height(48.dp).glass(paint, 18.dp, 0.09f).padding(horizontal = 16.dp), Alignment.CenterStart) {
             if (name.isEmpty()) Words(hint, size = 16, color = { paint.muted })
             BasicTextField(
-                name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, cursorBrush = SolidColor(paint.accent),
+                name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus).testTag("name"), singleLine = true, cursorBrush = SolidColor(paint.accent),
                 textStyle = TextStyle(color = paint.text, fontSize = 16.sp, fontFamily = Sofia),
-                keyboardActions = KeyboardActions(onDone = { ready() }),
+                keyboardActions = KeyboardActions(onDone = { go() }),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             )
         }
-        TextButton(button, main = true) { ready() }
+        TextButton(button, main = true) { go() }
     }
 }
 

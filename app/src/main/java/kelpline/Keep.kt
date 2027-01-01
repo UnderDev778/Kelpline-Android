@@ -149,7 +149,7 @@ private fun Places(now: Keeping) {
                 }
             }
         }
-        if (naming) NameField("New playlist", "Create") { name ->
+        if (naming) NameField("New playlist", "Create", ready = true) { name ->
             naming = false
             app.change("Added to $name") {
                 val new = tileOf(Core.thing("create", "name" to name, "song" to song.json()))

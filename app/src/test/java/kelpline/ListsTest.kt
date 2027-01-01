@@ -6,11 +6,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
@@ -97,6 +99,10 @@ class ListsTest : Opened() {
         press("New playlist")
         calm(4)
         assertTrue(sees("Create"))
+        // It can be typed into at once.
+        compose.onNode(hasTestTag("name") and isFocused()).performTextInput("Late night")
+        press("Create")
+        until("the new one has it") { app.playlists.any { it.name == "Late night" && it.uri in app.holding } }
         app.keeping = null
         calm(8)
         // It says that the song is kept, also on its page.

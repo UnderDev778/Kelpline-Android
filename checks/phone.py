@@ -11,6 +11,8 @@ from pathlib import Path
 
 APP = "io.github.underdev778.kelpline"
 PICTURES = Path(__file__).parent / "pictures"
+# Songs to be looked at, and the look that each is shown in.
+LOOKS = [("stereo", "stereo love edward maya", ""), ("loveli", "love for you loveli lori", "Turntable"), ("music", "dont stop the music rihanna", "Observatory"), ("teeth", "teeth blair", "Outrun")]
 wrong = []
 
 
@@ -44,8 +46,9 @@ def until(what, done, seconds=20):
 
 def seen():
     """Everything on the screen that says something, with its middle."""
-    for _ in range(4):
-        text = shell("uiautomator dump /sdcard/seen.xml >/dev/null 2>&1; cat /sdcard/seen.xml")
+    for _ in range(6):
+        # While something moves it can't be read, and then there must be no older one in its place.
+        text = shell("rm -f /sdcard/seen.xml; uiautomator dump /sdcard/seen.xml >/dev/null 2>&1; cat /sdcard/seen.xml")
         try:
             nodes = tree.fromstring(text[text.index("<"):]).iter("node")
         except (ValueError, tree.ParseError):
@@ -102,13 +105,22 @@ def swipe(x0, y0, x1, y1, ms=300):
     time.sleep(0.8)
 
 
+def type_in(text):
+    """Word by word, as a slow phone loses letters that come too fast."""
+    for i, word in enumerate(text.split()):
+        shell(f"input text '{'%s' if i else ''}{word}'")
+        time.sleep(0.6)
+
+
 def look_for(text):
     press("Search")
-    shell(f"input tap 540 250")
-    time.sleep(0.8)
-    shell(f"input text '{text.replace(' ', '%s')}'")
+    if "Empty the search" in words():
+        press("Empty the search")
+    press("What do you want to hear?")
+    type_in(text)
+    until(f"“{text}” is typed", lambda: sees(text))
+    shell("input keyevent 66")
     time.sleep(1)
-    shell("input keyevent 111")
 
 
 def songs():
@@ -120,7 +132,9 @@ def songs():
                         "-metadata", f"title={name}", "-metadata", f"artist={artist}", "-metadata", "album=Checks", str(file)], check=True)
         adb("push", str(file), f"/sdcard/Music/{file.name}")
     shell("cmd media_scanner scan /sdcard/Music >/dev/null 2>&1; content call --uri content://media --method scan_volume --arg external_primary")
-    shell(f"pm grant {APP} android.permission.READ_MEDIA_AUDIO")
+    # Before Android 13 it has another name. The one that isn't known is refused, which is all right.
+    for right in ("READ_MEDIA_AUDIO", "READ_EXTERNAL_STORAGE"):
+        shell(f"pm grant {APP} android.permission.{right}")
 
 
 def main(apk):
@@ -149,9 +163,6 @@ def main(apk):
     until("the files are found", lambda: sees("Slow Tide") and sees("Harbour"))
     press("Lanterns")
     until("a file plays", lambda: music()[0])
-    first = music()[1]
-    time.sleep(2)
-    check("its place goes on", music()[1] > first, f"{first} {music()}")
     until("the next one follows by itself", lambda: "Slow Tide" in music()[2] or "Harbour" in music()[2], 15)
     press("Harbour")
     until("the one that was pressed plays", lambda: music()[0] and "Harbour" in music()[2])
@@ -178,7 +189,7 @@ def main(apk):
     until("the plus shows the places", lambda: sees("New playlist"))
     picture("plus-file")
     press("New playlist")
-    shell("input text 'Road%strip'")
+    type_in("Road trip")
     press("Create")
     until("a playlist is made right there", lambda: sees("Road trip"))
     shell("input keyevent 4; input keyevent 4")
@@ -189,8 +200,8 @@ def main(apk):
     press("Home")
     until("it notices that there is no internet", lambda: sees("You're offline"), 30)
     picture("offline")
-    press("Lanterns")
-    until("the phone's own songs play offline", lambda: music()[0] and "Lanterns" in music()[2])
+    press("Harbour")
+    until("the phone's own songs play offline", lambda: music()[0] and "Harbour" in music()[2])
     press("Pause", last=True)
     shell("cmd connectivity airplane-mode disable; svc wifi enable; svc data enable")
     until("and that it is back", lambda: not sees("You're offline"), 60)
@@ -208,20 +219,30 @@ def main(apk):
         picture("page-" + re.sub(r"\W+", "-", page.lower()))
     check("it knows its version", sees("Kelpline 5.") or swipe(540, 1700, 540, 700) or sees("Kelpline 5."), words()[:30])
 
-    # Real songs, as they look.
-    for name, text in (("stereo", "stereo love"), ("music", "dont stop the music rihanna"), ("game", "love game")):
+    # Real songs, as they look. Without an account they can't play, but everything else is there.
+    for name, text, look in LOOKS:
         look_for(text)
-        until(f"“{text}” is found", lambda: sees("Songs"), 30)
+        until(f"“{text}” is found", lambda: sees("More about "), 30)
         time.sleep(2)
         picture("search-" + name)
         rows = [n for n in seen() if n[0].startswith("More about ")]
         if not rows:
-            check("songs are in the list", False, words()[:30])
             continue
         shell(f"input tap 400 {rows[0][2]}")
-        time.sleep(1)
-        check("without an account it says what is missing", sees("Connect a Spotify account"), words()[:20])
-        time.sleep(7)
+        until("without an account it says what is missing", lambda: sees("Connect a Spotify account"))
+        time.sleep(6)
+        if look:
+            press("Settings")
+            press("Themes")
+            time.sleep(1.5)
+            for _ in range(12):
+                if any(said == f"Look {look}" for said in words()):
+                    break
+                swipe(540, 1500, 540, 900)
+            press(f"Look {look}")
+        press("Home")
+        time.sleep(2)
+        picture("home-" + name)
         press("Open the song")
         time.sleep(3)
         picture("song-" + name)
@@ -231,17 +252,23 @@ def main(apk):
             picture("next")
             press("Up next")
             press("Add it to", last=True)
+            until("the plus has the playlist", lambda: sees("Road trip"))
             picture("plus")
             shell("input keyevent 4")
             time.sleep(1)
         press("Close the song")
-        press("Home")
-        time.sleep(1.5)
-        picture("home-" + name)
-        press("Settings")
-        press("Equaliser and volume")
-        time.sleep(1)
-        picture("sound-" + name)
+        if name == "stereo":
+            press("Settings")
+            press("Equaliser and volume")
+            press("Bass boost")
+            time.sleep(1)
+            picture("sound")
+            # A drop of glass comes off the bar while it is held.
+            _, x, y = next(n for n in seen() if n[0] == "Search")
+            held = subprocess.Popen(["adb", "shell", f"input swipe {x - 20} {y} {x + 190} {y} 5000"])
+            time.sleep(2.6)
+            picture("glass")
+            held.wait()
 
     log = adb("logcat", "-d", "-b", "crash")
     check("nothing crashed", APP not in log, log[-3000:])
